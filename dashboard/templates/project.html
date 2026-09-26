@@ -261,6 +261,7 @@
       margin-bottom: 20px;
     }
     @media (max-width: 900px) { .loop-comparison { grid-template-columns: 1fr; } }
+    .loop-comparison.loop-single { grid-template-columns: 1fr; max-width: 640px; }
     .loop-slot {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -295,6 +296,16 @@
     .loop-slot-controls .btn { font-size: 13px; white-space: nowrap; }
   </style>
 
+  {# Model dropdown options, shared by the first run and the regenerate control #}
+  {% set loop_model_options = [
+    ('kling_v16',     'Kling v1.6 (~$0.25) ⚠ may time-lapse'),
+    ('kling_v21',     'Kling v2.1 (~$0.28) ⚠ may time-lapse'),
+    ('seedance_lite', 'Seedance Lite (~$0.36, camera_fixed)'),
+    ('seedance_pro',  'Seedance Pro (~$1.24, camera_fixed, 1080p)'),
+    ('hailuo_pro',    'Hailuo-02 Pro (~$0.48)'),
+  ] %}
+  {% set loop_model_ids = loop_model_options|map('first')|list %}
+
   <div class="step-panel
     {% if project.step < 2 %}step-panel-locked
     {% elif project.step > 2 %}step-panel-collapsed{% endif %}"
@@ -322,7 +333,7 @@
       {% if project.status == 'running' and project.task.step_running == 2 %}
         <div class="task-running">
           <div class="spinner"></div>
-          <span>Generating comparison loops via fal.ai…</span>
+          <span>Generating video loop via fal.ai…</span>
           <span class="elapsed" id="elapsed">0:00</span>
         </div>
         <div class="progress-bar-wrap">
@@ -332,88 +343,53 @@
         <pre class="log-box" id="log-box">{{ project.task.log|join('\n') }}</pre>
 
       {% elif project.files.loop_a or project.files.loop_b %}
-        <!-- At least one slot ready — show comparison view -->
+        <!-- Loop ready. One card normally; a second card only on legacy
+             projects that still carry a Slot B from the old two-clip flow. -->
         {% if project.status == 'error' and project.task.error %}
         <div class="error-banner">{{ project.task.error }}</div>
         {% endif %}
 
-        <div class="loop-comparison">
-
-          <!-- ── Slot A ─────────────────────────────────────────── -->
-          <div class="loop-slot" id="slot-a-card">
+        {% set _slots = ['a', 'b'] if project.files.loop_b else ['a'] %}
+        <div class="loop-comparison{% if _slots|length == 1 %} loop-single{% endif %}">
+          {% for slot in _slots %}
+          {% set _loop  = project.files['loop_' ~ slot] %}
+          {% set _model = project.files['loop_' ~ slot ~ '_model'] %}
+          {% set _sel   = _model if _model in loop_model_ids else default_loop_model %}
+          <div class="loop-slot" id="slot-{{ slot }}-card">
             <div class="loop-slot-header">
-              <span class="loop-slot-label">Slot A</span>
-              {% if project.files.loop_a_model %}
-              <span class="loop-slot-model-tag">{{ project.files.loop_a_model }}</span>
+              <span class="loop-slot-label">{% if _slots|length == 1 %}Loop{% else %}Slot {{ slot|upper }}{% endif %}</span>
+              {% if _model %}
+              <span class="loop-slot-model-tag">{{ _model }}</span>
               {% endif %}
             </div>
-            {% if project.files.loop_a %}
-            <video src="{{ url_for('serve_file', fp=project.files.loop_a|basename) }}"
+            {% if _loop %}
+            <video src="{{ url_for('serve_file', fp=_loop|basename) }}"
                    controls loop playsinline></video>
             {% else %}
-            <div class="loop-slot-empty">Failed — select a model and regenerate</div>
+            <div class="loop-slot-empty">Failed. Pick a model and regenerate.</div>
             {% endif %}
             <div class="loop-slot-controls">
-              <select id="slot-a-model" class="form-select">
-                <option value="kling_v16"     {% if project.files.loop_a_model == 'kling_v16'     %}selected{% endif %}>Kling v1.6 (~$0.25) ⚠ may time-lapse</option>
-                <option value="kling_v21"     {% if project.files.loop_a_model == 'kling_v21'     %}selected{% endif %}>Kling v2.1 (~$0.28) ⚠ may time-lapse</option>
-                <option value="seedance_lite" {% if project.files.loop_a_model == 'seedance_lite' %}selected{% endif %}>Seedance Lite (~$0.36, camera_fixed)</option>
-                <option value="seedance_pro"  {% if project.files.loop_a_model == 'seedance_pro'  %}selected{% endif %}>Seedance Pro (~$1.24, camera_fixed, 1080p)</option>
-                <option value="hailuo_pro"    {% if project.files.loop_a_model == 'hailuo_pro'    %}selected{% endif %}>Hailuo-02 Pro (~$0.48)</option>
+              <select id="slot-{{ slot }}-model" class="form-select">
+                {% for value, label in loop_model_options %}
+                <option value="{{ value }}"{% if value == _sel %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
               </select>
-              <button class="btn btn-ghost" onclick="regenSlot('{{ project.id }}', 'a')">
+              <button class="btn btn-ghost" onclick="regenSlot('{{ project.id }}', '{{ slot }}')">
                 ↺ Regenerate
               </button>
-            </div>
-          </div>
-
-          <!-- ── Slot B ─────────────────────────────────────────── -->
-          <div class="loop-slot" id="slot-b-card">
-            <div class="loop-slot-header">
-              <span class="loop-slot-label">Slot B</span>
-              {% if project.files.loop_b_model %}
-              <span class="loop-slot-model-tag">{{ project.files.loop_b_model }}</span>
+              {% if _loop %}
+              <button class="btn btn-success" onclick="approveStep2('{{ project.id }}', '{{ slot }}')">
+                ✓ Use this loop
+              </button>
               {% endif %}
             </div>
-            {% if project.files.loop_b %}
-            <video src="{{ url_for('serve_file', fp=project.files.loop_b|basename) }}"
-                   controls loop playsinline></video>
-            {% else %}
-            <div class="loop-slot-empty">Failed — select a model and regenerate</div>
-            {% endif %}
-            <div class="loop-slot-controls">
-              <select id="slot-b-model" class="form-select">
-                <option value="kling_v16"     {% if project.files.loop_b_model == 'kling_v16'     %}selected{% endif %}>Kling v1.6 (~$0.25) ⚠ may time-lapse</option>
-                <option value="kling_v21"     {% if project.files.loop_b_model == 'kling_v21'     %}selected{% endif %}>Kling v2.1 (~$0.28) ⚠ may time-lapse</option>
-                <option value="seedance_lite" {% if project.files.loop_b_model == 'seedance_lite' %}selected{% endif %}>Seedance Lite (~$0.36, camera_fixed)</option>
-                <option value="seedance_pro"  {% if project.files.loop_b_model == 'seedance_pro'  %}selected{% endif %}>Seedance Pro (~$1.24, camera_fixed, 1080p)</option>
-                <option value="hailuo_pro"    {% if project.files.loop_b_model == 'hailuo_pro'    %}selected{% endif %}>Hailuo-02 Pro (~$0.48)</option>
-              </select>
-              <button class="btn btn-ghost" onclick="regenSlot('{{ project.id }}', 'b')">
-                ↺ Regenerate
-              </button>
-            </div>
           </div>
-
+          {% endfor %}
         </div><!-- /loop-comparison -->
-
-        <div class="action-row" style="flex-wrap:wrap; gap:8px; margin-top:16px;">
-          <span style="font-size:13px; color:var(--muted); align-self:center;">Use:</span>
-          <button class="btn btn-success"
-                  onclick="approveStep2('{{ project.id }}', 'a')">
-            ✓ Slot A
-          </button>
-          <button class="btn btn-success"
-                  onclick="approveStep2('{{ project.id }}', 'b')">
-            ✓ Slot B
-          </button>
-          <button class="btn btn-ghost" onclick="startStep2Regen('{{ project.id }}')">
-            ↺ Regenerate Both
-          </button>
-        </div>
+        <p class="hint">Not right? Regenerate with the same or another model. Each run costs only that model's price.</p>
 
       {% else %}
-        <!-- No loops yet -->
+        <!-- No loop yet -->
         {% if project.status == 'error' %}
         <div class="error-banner">{{ project.task.error }}</div>
         {% endif %}
@@ -425,11 +401,16 @@
         {% endif %}
 
         <div class="action-row" style="margin-top:16px">
+          <select id="step2-model" class="form-select" style="min-width:260px">
+            {% for value, label in loop_model_options %}
+            <option value="{{ value }}"{% if value == default_loop_model %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
           <button class="btn btn-primary" onclick="startStep2('{{ project.id }}')">
-            ✦ Generate Loops
+            ✦ Generate Loop
           </button>
         </div>
-        <p class="hint">Generates two comparison clips in sequence: <strong>Seedance Lite</strong> and <strong>Seedance v1 Pro</strong> (both camera_fixed — no zoom). Takes ~2–4 minutes total (~$1.60).</p>
+        <p class="hint">Generates one clip with the selected model (about 1 to 2 minutes). Preview it, then use it or regenerate. You pay per clip, so a redo costs one more run, not two.</p>
       {% endif %}
     {% endif %}
   </div><!-- /step2 -->
@@ -774,7 +755,10 @@
   }
 
   function startStep2(pid) {
-    fetch(`/project/${pid}/step2/start`, { method: 'POST' })
+    const modelEl = document.getElementById('step2-model');
+    const fd = new FormData();
+    fd.append('model', modelEl ? modelEl.value : '');
+    fetch(`/project/${pid}/step2/start`, { method: 'POST', body: fd })
       .then(r => r.json())
       .then(j => { if (j.ok) { location.reload(); } else { alert(j.error); } });
   }
@@ -845,17 +829,10 @@
       .then(j => { if (j.ok) { location.reload(); } else { alert('Error: ' + (j.error || 'Unknown')); } });
   }
 
-  function startStep2Regen(pid) {
-    fetch(`/project/${pid}/step2/regenerate`, { method: 'POST' })
-      .then(r => r.json())
-      .then(j => { if (j.ok) { location.reload(); } else { alert(j.error); } });
-  }
-
   function regenSlot(pid, slot) {
     const modelEl = document.getElementById(`slot-${slot}-model`);
-    const model   = modelEl ? modelEl.value : (slot === 'a' ? 'seedance_lite' : 'seedance_pro');
     const fd = new FormData();
-    fd.append('model', model);
+    fd.append('model', modelEl ? modelEl.value : '');
     fetch(`/project/${pid}/step2/slot/${slot}`, { method: 'POST', body: fd })
       .then(r => r.json())
       .then(j => {

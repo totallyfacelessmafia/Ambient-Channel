@@ -1008,6 +1008,19 @@ def new_project_form():
     return jsonify(ok=True, pid=project["id"])
 
 
+def _default_loop_model(project: dict) -> str:
+    """Model preselected in the Step 2 dropdown: the project's last loop model,
+    else the global default. If that isn't on the user's plan, fall back to the
+    plan's best model. (The channel's autopilot loop_model is deliberately not
+    consulted: it is a code default, not an operator choice.)"""
+    prefs = [(project.get("files") or {}).get("loop_a_model"), tasks.DEFAULT_LOOP_MODEL]
+    allowed = tiers.tier(session.get("user", ""))["loop_models"]
+    for m in prefs:
+        if m in tasks.LOOP_MODELS and m in allowed:
+            return m
+    return allowed[-1] if allowed else tasks.DEFAULT_LOOP_MODEL
+
+
 @app.route("/project/<pid>")
 @auth.login_required
 def project_detail(pid):
@@ -1016,7 +1029,8 @@ def project_detail(pid):
         abort(404)
     mdir = ch.music_dir(project.get("channel_id", "")) if project.get("channel_id") else MUSIC_DIR
     song_total = len([p for p in mdir.glob("*.mp3") if not p.name.startswith("._")])
-    return render_template("project.html", project=project, song_total=song_total)
+    return render_template("project.html", project=project, song_total=song_total,
+                           default_loop_model=_default_loop_model(project))
 
 
 # ---------------------------------------------------------------------------
@@ -1162,16 +1176,37 @@ def step1_refresh_suggestions(pid):
 
 # ── Step 2 ──────────────────────────────────────────────────────────────────
 
-@app.route("/project/<pid>/step2/start", methods=["POST"])
-@auth.login_required
-def step2_start(pid):
+def _loop_model_error(model: str):
+    """JSON error response if `model` is unknown or not on the user's plan, else None."""
+    if model not in tasks.LOOP_MODELS:
+        return jsonify(ok=False, error=f"Unknown video model: {model}"), 400
+    if not tiers.model_allowed(session.get("user", ""), model):
+        t = tiers.tier(session.get("user", ""))
+        return jsonify(ok=False, error=f"The {t['label']} plan doesn't include that "
+                       f"video model. Upgrade to use it, or pick an included one.")
+    return None
+
+
+def _start_loop_slot(pid: str, slot: str):
+    """Shared body of the Step 2 generate/regenerate routes: one clip, one model."""
     project = state.get_project(pid)
     if project is None:
         return jsonify(ok=False, error="Project not found"), 404
     if tasks.is_running(pid):
         return jsonify(ok=False, error="Task already running")
-    tasks.start_step2(pid)
+    model = request.form.get("model") or tasks.DEFAULT_LOOP_MODEL
+    err = _loop_model_error(model)
+    if err:
+        return err
+    tasks.start_step2_slot(pid, slot, model)
     return jsonify(ok=True)
+
+
+@app.route("/project/<pid>/step2/start", methods=["POST"])
+@auth.login_required
+def step2_start(pid):
+    """Generate the loop (slot A) with the model chosen in the dropdown."""
+    return _start_loop_slot(pid, "a")
 
 
 @app.route("/project/<pid>/step2/approve", methods=["POST"])
@@ -1195,35 +1230,13 @@ def step2_approve(pid):
     return jsonify(ok=True)
 
 
-@app.route("/project/<pid>/step2/regenerate", methods=["POST"])
-@auth.login_required
-def step2_regenerate(pid):
-    project = state.get_project(pid)
-    if project is None:
-        return jsonify(ok=False, error="Project not found"), 404
-    if tasks.is_running(pid):
-        return jsonify(ok=False, error="Task already running")
-    tasks.start_step2(pid)
-    return jsonify(ok=True)
-
-
 @app.route("/project/<pid>/step2/slot/<slot>", methods=["POST"])
 @auth.login_required
 def step2_slot_start(pid, slot):
+    """Regenerate one slot. Slot B only exists on legacy two-clip projects."""
     if slot not in ("a", "b"):
         return jsonify(ok=False, error="Invalid slot"), 400
-    project = state.get_project(pid)
-    if project is None:
-        return jsonify(ok=False, error="Project not found"), 404
-    if tasks.is_running(pid):
-        return jsonify(ok=False, error="Task already running")
-    model = request.form.get("model", "kling_v16" if slot == "a" else "seedance_pro")
-    if not tiers.model_allowed(session.get("user", ""), model):
-        t = tiers.tier(session.get("user", ""))
-        return jsonify(ok=False, error=f"The {t['label']} plan doesn't include that "
-                       f"video model. Upgrade to use it, or pick an included one.")
-    tasks.start_step2_slot(pid, slot, model)
-    return jsonify(ok=True)
+    return _start_loop_slot(pid, slot)
 
 
 # ── Step 2b — Music generation ────────────────────────────────────────────────
@@ -1740,6 +1753,7 @@ def api_project(pid):
         title_suggestions=p.get("title_suggestions", []),
         candidate_images=candidates_out,
         files=files_out,
+        default_loop_model=_default_loop_model(p),
         task=p["task"],
         song_config=p.get("song_config", {}),
         thumbnail_config=p.get("thumbnail_config", {"text_position": "top"}),

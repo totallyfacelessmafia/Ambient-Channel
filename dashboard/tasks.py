@@ -360,16 +360,16 @@ def start_step1_set_title(pid: str, title: str, text_position: str = "top") -> b
 # Step 2 — AI image-to-video animation (Kling, Seedance, Hailuo, …)
 # ---------------------------------------------------------------------------
 
-# Valid model keys — must match ga.AI_VIDEO_MODELS
-_AI_VIDEO_MODELS = {"kling_v16", "kling_v21", "seedance_lite", "seedance_pro", "hailuo_pro"}
+# Valid model keys (must match ga.AI_VIDEO_MODELS). Routes validate against this.
+LOOP_MODELS = {"kling_v16", "kling_v21", "seedance_lite", "seedance_pro", "hailuo_pro"}
 
-# Default models for the two comparison slots.
-# Kling (v1.6 / v2.1) has a strong learned prior toward time-lapse on architectural/
-# ocean scenes that cannot be suppressed reliably through prompting alone — it ignores
-# even cfg_scale=1.0 + exhaustive negative prompts. Both Seedance models have a hard
-# camera_fixed=True API param and the end_image_url loop trick, making them far more
-# consistent. Kling is still selectable from the dashboard dropdown if desired.
-_SLOT_DEFAULTS = {"a": "seedance_lite", "b": "seedance_pro"}
+# Model preselected for a fresh Step 2 run when neither the project nor the
+# channel has a preference. Kling (v1.6 / v2.1) has a strong learned prior
+# toward time-lapse / forward drift on architectural and ocean scenes that
+# prompting alone cannot suppress. Seedance has a hard camera_fixed=True API
+# param plus the end_image_url loop trick, and Lite is the cheapest fixed-camera
+# option. Every model stays selectable from the dashboard dropdown.
+DEFAULT_LOOP_MODEL = "seedance_lite"
 
 
 def _gen_slot(pid: str, slot: str, model: str, bg_path: Path, slug: str) -> bool:
@@ -406,53 +406,12 @@ def _gen_slot(pid: str, slot: str, model: str, bg_path: Path, slug: str) -> bool
     return True
 
 
-def _run_step2_dual(pid: str) -> None:
-    """Generate Slot A (Seedance Lite) then Slot B (Seedance Pro) sequentially.
-
-    Both are camera_fixed — Kling was dropped from the default because it
-    produces zoom/forward-drift loops. Individual slots can still be
-    regenerated with any model via the per-slot dropdown."""
-    orig_stdout = sys.stdout
-    sys.stdout = _LogCapture(pid, orig_stdout)
-    try:
-        project = state.get_project(pid)
-        if project is None:
-            return
-
-        slug    = project["slug"]
-        bg_path = Path(project["files"]["background"])
-
-        state.set_progress(pid, 5)
-        ok_a = _gen_slot(pid, "a", "seedance_lite", bg_path, slug)
-        state.set_progress(pid, 55)
-        ok_b = _gen_slot(pid, "b", "seedance_pro", bg_path, slug)
-        state.set_progress(pid, 100)
-
-        if not ok_a and not ok_b:
-            state.update_project(
-                pid, status="error",
-                task={"running": False, "step_running": None,
-                      "error": "Both slots failed — check logs above."},
-            )
-        else:
-            state.update_project(
-                pid, status="idle",
-                task={"running": False, "step_running": None, "error": None},
-            )
-            _log(pid, "Both slots complete. Preview and approve to continue.")
-
-    except Exception as exc:
-        _log(pid, f"ERROR: {exc}")
-        state.update_project(
-            pid, status="error",
-            task={"running": False, "step_running": None, "error": str(exc)},
-        )
-    finally:
-        sys.stdout = orig_stdout
-
-
 def _run_step2_slot(pid: str, slot: str, model: str) -> None:
-    """Regenerate a single comparison slot with the chosen model."""
+    """Generate (or regenerate) one loop slot with the chosen model.
+
+    Step 2 makes ONE clip per run on purpose: the operator previews it and
+    only pays for another run if it isn't right. Slot "b" exists only so
+    projects created under the old two-clip comparison keep working."""
     orig_stdout = sys.stdout
     sys.stdout = _LogCapture(pid, orig_stdout)
     try:
@@ -468,6 +427,7 @@ def _run_step2_slot(pid: str, slot: str, model: str) -> None:
         state.set_progress(pid, 100)
 
         if ok:
+            _log(pid, "Loop ready. Preview it, then use it or regenerate.")
             state.update_project(
                 pid, status="idle",
                 task={"running": False, "step_running": None, "error": None},
@@ -476,7 +436,7 @@ def _run_step2_slot(pid: str, slot: str, model: str) -> None:
             state.update_project(
                 pid, status="error",
                 task={"running": False, "step_running": None,
-                      "error": f"Slot {slot.upper()} generation failed — check logs."},
+                      "error": f"Slot {slot.upper()} generation failed. Check the logs."},
             )
 
     except Exception as exc:
@@ -489,29 +449,15 @@ def _run_step2_slot(pid: str, slot: str, model: str) -> None:
         sys.stdout = orig_stdout
 
 
-def start_step2(pid: str) -> bool:
-    """Generate both comparison loops (Kling v1.6 + Seedance Pro) sequentially."""
+def start_step2_slot(pid: str, slot: str, model: str) -> bool:
+    """Generate or regenerate a single loop slot with the chosen model."""
+    if slot not in ("a", "b") or model not in LOOP_MODELS:
+        return False
     if is_running(pid):
         return False
     state.update_project(
         pid, status="running",
         task={"running": True, "step_running": 2, "progress_pct": 0, "log": [], "error": None},
-    )
-    t = threading.Thread(target=_run_step2_dual, args=(pid,), daemon=True)
-    _register(pid, t)
-    t.start()
-    return True
-
-
-def start_step2_slot(pid: str, slot: str, model: str) -> bool:
-    """Regenerate a single slot with the chosen model."""
-    if slot not in ("a", "b"):
-        return False
-    if is_running(pid):
-        return False
-    state.update_project(
-        pid, status="running",
-        task={"running": True, "step_running": f"2_slot_{slot}", "progress_pct": 0, "log": [], "error": None},
     )
     t = threading.Thread(target=_run_step2_slot, args=(pid, slot, model), daemon=True)
     _register(pid, t)

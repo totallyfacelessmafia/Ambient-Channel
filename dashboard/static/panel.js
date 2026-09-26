@@ -435,9 +435,7 @@
       if (p.task.step_running === 1 && !p.candidate_images.length) runMsg = 'Generating images via fal.ai\u2026';
       else if (p.task.step_running === 1 && p.candidate_images.length && !p.files.raw_image) runMsg = 'Creating background\u2026';
       else if (p.task.step_running === 1 && p.files.raw_image) runMsg = 'Generating thumbnail\u2026';
-      else if (p.task.step_running === 2) runMsg = 'Generating both video loops\u2026';
-      else if (p.task.step_running === '2_slot_a') runMsg = 'Regenerating Slot A\u2026';
-      else if (p.task.step_running === '2_slot_b') runMsg = 'Regenerating Slot B\u2026';
+      else if (p.task.step_running === 2) runMsg = 'Generating video loop\u2026';
       else if (p.task.step_running === '2b') runMsg = 'Generating music via Suno (Chrome is open)\u2026';
       else if (p.task.step_running === '2b_beatoven') runMsg = 'Generating music via Beatoven (fal.ai)\u2026';
       else if (p.task.step_running === '2b_stable_audio') runMsg = 'Generating music via Stable Audio (fal.ai)\u2026';
@@ -611,67 +609,58 @@
     }
 
     // ── Step 2 ───────────────────────────────────────────────────────────────
-    var _slotRegen = p.task && (p.task.step_running === '2_slot_a' || p.task.step_running === '2_slot_b');
-    if (p.step === 2 && (p.status !== 'running' || _slotRegen)) {
+    // One clip per run. A second card appears only on legacy projects that
+    // still carry a Slot B from the old two-clip comparison.
+    if (p.step === 2 && p.status !== 'running') {
       var hasA = p.files && p.files.loop_a;
       var hasB = p.files && p.files.loop_b;
-      var modelOpts =
-        '<option value="kling_v16">Kling v1.6 (~$0.25)</option>' +
-        '<option value="kling_v21">Kling v2.1 (~$0.28)</option>' +
-        '<option value="seedance_lite">Seedance Lite (~$0.18, cam-fixed)</option>' +
-        '<option value="seedance_pro">Seedance Pro (~$0.62, cam-fixed)</option>' +
-        '<option value="hailuo_pro">Hailuo-02 Pro (~$0.48)</option>';
+      var loopModels = [
+        ['kling_v16',     'Kling v1.6 (~$0.25) ⚠ may time-lapse'],
+        ['kling_v21',     'Kling v2.1 (~$0.28) ⚠ may time-lapse'],
+        ['seedance_lite', 'Seedance Lite (~$0.36, camera_fixed)'],
+        ['seedance_pro',  'Seedance Pro (~$1.24, camera_fixed, 1080p)'],
+        ['hailuo_pro',    'Hailuo-02 Pro (~$0.48)']
+      ];
+      var loopModelIds = loopModels.map(function (m) { return m[0]; });
+      var modelSelect = function (id, selected) {
+        var sel = loopModelIds.indexOf(selected) >= 0 ? selected : p.default_loop_model;
+        var h = '<select id="' + id + '" class="form-select" style="flex:1;font-size:12px">';
+        loopModels.forEach(function (m) {
+          h += '<option value="' + m[0] + '"' + (m[0] === sel ? ' selected' : '') + '>' + esc(m[1]) + '</option>';
+        });
+        return h + '</select>';
+      };
 
       if (hasA || hasB) {
-        // ── Slot A ────────────────────────────────────────────────────────
-        var _regenA = p.task && p.task.step_running === '2_slot_a';
-        var _regenB = p.task && p.task.step_running === '2_slot_b';
-
-        html += '<div class="panel-section-label">Slot A — ' + esc(p.files.loop_a_model || 'Kling v1.6') + (_regenA ? ' <span style="color:#f59e0b;font-size:10px">&#9679; generating…</span>' : '') + '</div>';
-        if (_regenA) {
-          html += '<div style="padding:18px 0;text-align:center;color:var(--muted);font-size:12px;margin-bottom:6px"><div class="spinner" style="display:inline-block;margin-right:8px"></div>Regenerating Slot A…</div>';
-        } else if (hasA) {
-          html += '<video src="' + fileUrl(p.files.loop_a) + '" controls loop style="width:100%;border-radius:6px;max-height:160px;margin-bottom:6px"></video>';
-        } else {
-          html += '<div style="padding:12px;color:var(--muted);font-size:12px;margin-bottom:6px">Failed — regenerate below</div>';
-        }
-        html += '<div style="display:flex;gap:6px;margin-bottom:14px">';
-        html += '<select id="panel-slot-a-model" class="form-select" style="flex:1;font-size:12px" ' + (_regenA ? 'disabled' : '') + '>';
-        html += modelOpts.replace('value="' + (p.files.loop_a_model || 'kling_v16') + '"', 'value="' + (p.files.loop_a_model || 'kling_v16') + '" selected');
-        html += '</select>';
-        html += '<button class="btn btn-ghost btn-sm" onclick="panelRegenSlot(\'' + esc(p.id) + '\',\'a\')" ' + (_regenA || _regenB ? 'disabled' : '') + '>&#8635; Regen</button>';
-        html += '</div>';
-
-        // ── Slot B ────────────────────────────────────────────────────────
-        html += '<div class="panel-section-label">Slot B — ' + esc(p.files.loop_b_model || 'Seedance Pro') + (_regenB ? ' <span style="color:#f59e0b;font-size:10px">&#9679; generating…</span>' : '') + '</div>';
-        if (_regenB) {
-          html += '<div style="padding:18px 0;text-align:center;color:var(--muted);font-size:12px;margin-bottom:6px"><div class="spinner" style="display:inline-block;margin-right:8px"></div>Regenerating Slot B…</div>';
-        } else if (hasB) {
-          html += '<video src="' + fileUrl(p.files.loop_b) + '" controls loop style="width:100%;border-radius:6px;max-height:160px;margin-bottom:6px"></video>';
-        } else {
-          html += '<div style="padding:12px;color:var(--muted);font-size:12px;margin-bottom:6px">Failed — regenerate below</div>';
-        }
-        html += '<div style="display:flex;gap:6px;margin-bottom:14px">';
-        html += '<select id="panel-slot-b-model" class="form-select" style="flex:1;font-size:12px" ' + (_regenB ? 'disabled' : '') + '>';
-        html += modelOpts.replace('value="' + (p.files.loop_b_model || 'seedance_pro') + '"', 'value="' + (p.files.loop_b_model || 'seedance_pro') + '" selected');
-        html += '</select>';
-        html += '<button class="btn btn-ghost btn-sm" onclick="panelRegenSlot(\'' + esc(p.id) + '\',\'b\')" ' + (_regenA || _regenB ? 'disabled' : '') + '>&#8635; Regen</button>';
-        html += '</div>';
-
-        html += '<div class="panel-actions">';
-        html += '<button class="btn btn-success" onclick="panelApproveStep2(\'' + esc(p.id) + '\',\'a\')" ' + (_regenA || _regenB || !hasA ? 'disabled' : '') + '>&#10003; Use Slot A</button>';
-        html += '<button class="btn btn-success" onclick="panelApproveStep2(\'' + esc(p.id) + '\',\'b\')" ' + (_regenA || _regenB || !hasB ? 'disabled' : '') + '>&#10003; Use Slot B</button>';
-        html += '<button class="btn btn-ghost btn-sm" onclick="panelStartStep2(\'' + esc(p.id) + '\')" ' + (_regenA || _regenB ? 'disabled' : '') + '>&#8635; Both</button>';
-        html += '</div>';
+        var slots = hasB ? ['a', 'b'] : ['a'];
+        slots.forEach(function (slot) {
+          var loop  = p.files['loop_' + slot];
+          var model = p.files['loop_' + slot + '_model'];
+          var label = slots.length === 1 ? 'Loop' : 'Slot ' + slot.toUpperCase();
+          html += '<div class="panel-section-label">' + label + (model ? ' · ' + esc(model) : '') + '</div>';
+          if (loop) {
+            html += '<video src="' + fileUrl(loop) + '" controls loop style="width:100%;border-radius:6px;max-height:160px;margin-bottom:6px"></video>';
+          } else {
+            html += '<div style="padding:12px;color:var(--muted);font-size:12px;margin-bottom:6px">Failed. Pick a model and regenerate.</div>';
+          }
+          html += '<div style="display:flex;gap:6px;margin-bottom:14px">';
+          html += modelSelect('panel-slot-' + slot + '-model', model);
+          html += '<button class="btn btn-ghost btn-sm" onclick="panelRegenSlot(\'' + esc(p.id) + '\',\'' + slot + '\')">&#8635; Regen</button>';
+          if (loop) {
+            html += '<button class="btn btn-success btn-sm" onclick="panelApproveStep2(\'' + esc(p.id) + '\',\'' + slot + '\')">&#10003; Use</button>';
+          }
+          html += '</div>';
+        });
       } else {
         // Not started
         if (p.files && p.files.background) {
           html += '<div class="panel-thumb-box"><img src="' + fileUrl(p.files.background) + '" alt="" style="border-radius:6px;margin-bottom:10px"></div>';
         }
-        html += '<div class="panel-actions">';
-        html += '<button class="btn btn-primary" onclick="panelStartStep2(\'' + esc(p.id) + '\')">&#10024; Generate Loops</button>';
+        html += '<div style="display:flex;gap:6px;margin-bottom:8px">';
+        html += modelSelect('panel-step2-model', p.default_loop_model);
+        html += '<button class="btn btn-primary btn-sm" onclick="panelStartStep2(\'' + esc(p.id) + '\')">&#10024; Generate Loop</button>';
         html += '</div>';
-        html += '<p style="font-size:11px;color:var(--muted);margin-top:6px">Generates Kling v1.6 + Seedance Pro in sequence (~$0.87, 2&ndash;4 min).</p>';
+        html += '<p style="font-size:11px;color:var(--muted);margin-top:6px">One clip with the selected model (1&ndash;2 min). Preview it, then use it or regenerate. You pay per clip.</p>';
       }
     }
 
@@ -977,15 +966,15 @@
 
   window.panelRegenSlot = function (pid, slot) {
     var modelEl = f('panel-slot-' + slot + '-model');
-    var model   = modelEl ? modelEl.value : (slot === 'a' ? 'kling_v16' : 'seedance_pro');
-    post('/project/' + pid + '/step2/slot/' + slot, { model: model })
+    post('/project/' + pid + '/step2/slot/' + slot, { model: modelEl ? modelEl.value : '' })
       .then(function (j) {
         if (j.ok) { loadPanel(); startPolling(); } else { alert(j.error); }
       });
   };
 
   window.panelStartStep2 = function (pid) {
-    post('/project/' + pid + '/step2/start')
+    var modelEl = f('panel-step2-model');
+    post('/project/' + pid + '/step2/start', { model: modelEl ? modelEl.value : '' })
       .then(function (j) {
         if (j.ok) { loadPanel(); startPolling(); } else { alert(j.error); }
       });
