@@ -11,15 +11,18 @@
   {% if rows %}
   <div class="mv-list">
     {% for r in rows %}
-    <a class="mv-row glass" href="/project/{{ r.id }}">
+    {# The row is a div, not a link: a live row also carries a YouTube link, and
+       a link inside a link is invalid HTML (the browser splits the outer one
+       into pieces). The title link is stretched over the whole card in CSS. #}
+    <div class="mv-row glass">
       <div class="mv-thumb"{% if r.thumbnail %} style="background-image:url('/files/{{ r.thumbnail }}')"{% endif %}></div>
       <div class="mv-main">
-        <div class="mv-title">{{ r.title }}</div>
+        <a class="mv-title" href="/project/{{ r.id }}">{{ r.title }}</a>
         <div class="mv-meta">
           {% if r.state.key == 'scheduled' and r.publish_at %}
           Goes live <span class="js-utc-local" data-utc="{{ r.publish_at }}">{{ r.publish_at[:10] }}</span>
           {% elif r.state.key == 'live' and r.video_id %}
-          <a href="https://youtu.be/{{ r.video_id }}" target="_blank" onclick="event.stopPropagation()">youtu.be/{{ r.video_id }}</a>
+          <a href="https://youtu.be/{{ r.video_id }}" target="_blank" rel="noopener">youtu.be/{{ r.video_id }}</a>
           {% elif r.scheduled_date %}
           {{ r.scheduled_date }}
           {% endif %}
@@ -27,7 +30,7 @@
         </div>
       </div>
       <span class="mv-pill mv-{{ r.state.key }}">{{ r.state.label }}</span>
-    </a>
+    </div>
     {% endfor %}
   </div>
   {% else %}

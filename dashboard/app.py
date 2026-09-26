@@ -43,8 +43,18 @@ _is_dev = os.environ.get("FLASK_ENV") != "production"
 # Long-lived caching belongs to a CDN or front proxy at real deployment.
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
+def _fname(p) -> str | None:
+    """Basename of a stored path, for building a /files/ URL. Backslashes are
+    normalized first: projects made on the Windows machine store paths like
+    'd:\\TFC\\...\\<pid>_thumbnail.jpg', and Path(...).name on POSIX would
+    return the whole string (serve_file applies the same rule when resolving)."""
+    if not p:
+        return None
+    return os.path.basename(str(p).replace("\\", "/"))
+
+
 # Jinja2 helper: extract filename from an absolute path string
-app.jinja_env.filters["basename"] = lambda p: Path(p).name if p else ""
+app.jinja_env.filters["basename"] = lambda p: _fname(p) or ""
 
 
 def _format_views(n):
@@ -717,7 +727,7 @@ def index():
     # Serialise all projects for the list-view JS variable (basenames only)
     projects_data = []
     for p in all_proj:
-        files_out = {k: Path(v).name if v else None for k, v in p["files"].items()}
+        files_out = {k: _fname(v) for k, v in p["files"].items()}
         projects_data.append({
             "id":             p["id"],
             "title":          p.get("title", ""),
@@ -742,8 +752,7 @@ def index():
     now_utc = _dt.now(_tz.utc)
     week_end = today + timedelta(days=7)
 
-    def _basename(v):
-        return Path(v).name if v else None
+    _basename = _fname
 
     awaiting, this_week = [], []
     for p in all_proj:
@@ -911,8 +920,7 @@ def my_videos():
         rows.append({
             "id": p["id"],
             "title": p.get("title") or "Untitled",
-            "thumbnail": (Path(p["files"].get("thumbnail")).name if p["files"].get("thumbnail")
-                          else (Path(p["files"].get("raw_image")).name if p["files"].get("raw_image") else None)),
+            "thumbnail": _fname(p["files"].get("thumbnail") or p["files"].get("raw_image")),
             "state": st,
             "scheduled_date": p.get("scheduled_date"),
             "publish_at": yt.get("scheduled_publish_at"),
@@ -957,7 +965,7 @@ def api_calendar():
                 "id":        p["id"],
                 "title":     p.get("title") or "",
                 "status":    p["status"],
-                "thumbnail": Path(p["files"]["thumbnail"]).name if p["files"].get("thumbnail") else None,
+                "thumbnail": _fname(p["files"].get("thumbnail")),
             }
             for p in projs
         ]
@@ -1076,9 +1084,9 @@ def step1_select(pid):
     # If it's just a basename, search candidate_images for the full path
     chosen = raw
     if not Path(raw).is_absolute():
-        basename = Path(raw).name
+        basename = _fname(raw)
         for cp in project.get("candidate_images", []):
-            if Path(cp).name == basename:
+            if _fname(cp) == basename:
                 chosen = cp
                 break
         else:
@@ -1737,10 +1745,10 @@ def api_project(pid):
     # Convert absolute file paths to basenames (used as /files/<basename> URLs)
     files_out = {}
     for k, v in p["files"].items():
-        files_out[k] = Path(v).name if v else None
+        files_out[k] = _fname(v)
 
     # Also return basenames for candidate images
-    candidates_out = [Path(c).name for c in p.get("candidate_images", [])]
+    candidates_out = [_fname(c) for c in p.get("candidate_images", [])]
 
     return jsonify(
         ok=True,
@@ -1817,7 +1825,7 @@ def _library_has_image(cid: str, safe_name: str) -> bool:
     import image_library as il
     data = il.load(cid)
     for b in data.get("batches", []):
-        if any(Path(p).name == safe_name for p in b["images"]):
+        if any(_fname(p) == safe_name for p in b["images"]):
             return True
     return safe_name in data.get("used_images", [])
 
@@ -1833,7 +1841,7 @@ def image_library_page():
     used_set = set(data.get("used_images", []))
     batches_out = []
     for b in data["batches"]:
-        imgs = [Path(p).name for p in b["images"]]
+        imgs = [_fname(p) for p in b["images"]]
         if imgs:
             batches_out.append({
                 "id":         b["id"],
@@ -1882,7 +1890,7 @@ def api_images_status():
             "id":         b["id"],
             "prompt":     b["prompt"],
             "created_at": b["created_at"],
-            "images":     [Path(p).name for p in b["images"]],
+            "images":     [_fname(p) for p in b["images"]],
         })
     return jsonify(
         ok=True,
