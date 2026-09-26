@@ -660,6 +660,22 @@
           <input type="text" id="step4-seo-title"
                  value="{{ project.seo.title or project.title or '' }}"
                  style="width:100%">
+          {% if project.seo.alt_titles %}
+          <div class="seo-alts">
+            <span class="hint">Other angles from the research (click to use):</span>
+            {% for t in project.seo.alt_titles %}
+            <button type="button" class="title-chip seo-alt-chip"
+                    onclick="document.getElementById('step4-seo-title').value = this.textContent.trim()">{{ t }}</button>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if project.seo.rationale %}
+          <p class="hint seo-why"><strong>Why this title:</strong> {{ project.seo.rationale }}</p>
+          {% endif %}
+          {% if project.seo.evidence %}
+          <p class="hint seo-basis">Based on {{ project.seo.evidence.competitor_titles }} reference-channel videos
+            and {{ project.seo.evidence.search_results }} videos ranking in YouTube search now.</p>
+          {% endif %}
         </div>
         <div class="form-group" style="margin-bottom:10px">
           <label style="font-size:13px">Description</label>

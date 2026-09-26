@@ -8,3 +8,4 @@ google-auth-oauthlib>=1.0
 google-api-python-client>=2.0
 gunicorn>=21.0        # production WSGI server (hosted deploy; see dashboard/wsgi.py)
 stripe>=7.0           # billing.py lazy-imports this; required for billing in prod
+anthropic>=1.8         # SEO writer (dashboard/seo_generator.py); needs ANTHROPIC_API_KEY

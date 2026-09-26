@@ -42,7 +42,7 @@ STAGE_CAPS = {
     "loop":   1800,
     "music":  3600,      # N tracks at up to ~6 min each
     "build":  5400,      # 1-hour render, CPU worst case
-    "seo":    300,
+    "seo":    600,       # research refresh (YouTube) + Claude writer
     "upload": 3600,
 }
 
@@ -322,6 +322,9 @@ def _run_project_inner(pid: str) -> bool:
     if _stage(pid, "seo", tasks._run_step4_seo, (pid,), "4seo") != "ok":
         _fail(pid, "SEO generation failed")
         return False
+    seo_cost = float(((state.get_project(pid) or {}).get("seo") or {}).get("cost_usd") or 0)
+    if seo_cost:
+        _ledger_add(pid, "seo", "research-driven SEO (Claude)", seo_cost)
 
     # ── Publish time: use the shell's slot, else the next sensible one ──
     # Free/no-publish plans: build the video but stop before upload.

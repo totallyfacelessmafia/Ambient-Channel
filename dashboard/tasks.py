@@ -890,10 +890,10 @@ def _run_step4_seo(pid: str) -> None:
         if project is None:
             return
 
-        _log(pid, "Generating SEO metadata from channel profile…")
+        _log(pid, "Generating SEO from research (channel, reference channels, YouTube search)…")
         cid     = project.get("channel_id", "")
         profile = ch.get_channel(cid) if cid else cp.load()
-        seo     = sg.generate_seo(project, profile)
+        seo     = sg.generate_seo(project, profile, log=lambda m: _log(pid, m))
 
         state.set_progress(pid, 100)
         state.update_project(
@@ -903,11 +903,16 @@ def _run_step4_seo(pid: str) -> None:
                 "title":       seo["title"],
                 "description": seo["description"],
                 "tags":        seo["tags"],
+                "alt_titles":  seo.get("alt_titles", []),
+                "rationale":   seo.get("rationale", ""),
+                "source":      seo.get("source", ""),
+                "cost_usd":    seo.get("cost_usd", 0.0),
+                "evidence":    seo.get("evidence", {}),
                 "generated":   True,
             },
             task={"running": False, "step_running": None, "error": None},
         )
-        _log(pid, f"SEO ready: {seo['title'][:60]}…")
+        _log(pid, f"SEO ready: {seo['title']}")
 
     except Exception as exc:
         _log(pid, f"ERROR: {exc}")

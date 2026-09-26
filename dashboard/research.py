@@ -225,6 +225,9 @@ def refresh_research(cid: str, channel_data: dict) -> dict:
         "all_outliers":    all_outliers,
         "seen_outlier_ids": seen_ids,
     }
+    # Keyword-search research (seo_research) has its own refresh clock; keep it.
+    if cache.get(cid, {}).get("search"):
+        research["search"] = cache[cid]["search"]
 
     cache[cid] = research
     _save_cache(cache)

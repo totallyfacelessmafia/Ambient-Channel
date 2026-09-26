@@ -772,6 +772,16 @@
         html += '<div class="panel-field" style="gap:5px">';
         html += '<label>Title</label>';
         html += '<input type="text" id="seo-title" value="' + esc(seo.title || p.title || '') + '" style="width:100%">';
+        if (seo.alt_titles && seo.alt_titles.length) {
+          html += '<div class="seo-alts"><span class="hint">Other angles from the research:</span>';
+          seo.alt_titles.forEach(function (t) {
+            html += '<button type="button" class="title-chip seo-alt-chip" onclick="var i=document.getElementById(\'seo-title\'); if (i) i.value=this.textContent.trim();">' + esc(t) + '</button>';
+          });
+          html += '</div>';
+        }
+        if (seo.rationale) {
+          html += '<p class="hint seo-why"><strong>Why this title:</strong> ' + esc(seo.rationale) + '</p>';
+        }
         html += '</div>';
 
         html += '<div class="panel-field" style="gap:5px;margin-top:8px">';

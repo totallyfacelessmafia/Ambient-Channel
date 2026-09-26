@@ -182,7 +182,8 @@ def fetch_channel_info(channel_id: str) -> dict:
 def fetch_channel_videos_with_stats(channel_id: str, n: int = 30) -> list:
     """
     Return recent videos with view/like counts for outlier detection.
-    [{"video_id", "title", "thumbnail_url", "view_count", "like_count", "published_at"}, ...]
+    [{"video_id", "title", "channel_title", "thumbnail_url", "view_count",
+      "like_count", "published_at", "duration_sec", "tags"}, ...]
     Uses 2 API calls: search.list (100 quota units) + videos.list (1 unit).
     """
     api_key = _api_key()
@@ -207,16 +208,29 @@ def fetch_channel_videos_with_stats(channel_id: str, n: int = 30) -> list:
     if not video_ids:
         return []
 
-    # Step 2: stats + snippets
-    ids_param = ",".join(video_ids)
-    data2 = _yt_get(
-        "https://www.googleapis.com/youtube/v3/videos"
-        f"?key={api_key}&id={ids_param}"
-        "&part=snippet,statistics"
-    )
+    return _video_details(video_ids, api_key)
 
+
+def _parse_iso_duration(raw: str) -> int:
+    """ISO 8601 duration (PT1H2M3S) -> seconds. Unknown/empty -> 0."""
+    m = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", raw or "")
+    if not m:
+        return 0
+    d, h, mi, s = (int(x) if x else 0 for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + s
+
+
+def _video_details(video_ids: list, api_key: str) -> list:
+    """videos.list for up to 50 ids (1 quota unit): stats, duration, public tags."""
+    if not video_ids:
+        return []
+    data = _yt_get(
+        "https://www.googleapis.com/youtube/v3/videos"
+        f"?key={api_key}&id={','.join(video_ids[:50])}"
+        "&part=snippet,statistics,contentDetails"
+    )
     results = []
-    for item in data2.get("items", []):
+    for item in data.get("items", []):
         snippet = item.get("snippet", {})
         stats   = item.get("statistics", {})
         thumbs  = snippet.get("thumbnails", {})
@@ -227,12 +241,46 @@ def fetch_channel_videos_with_stats(channel_id: str, n: int = 30) -> list:
         results.append({
             "video_id":      item["id"],
             "title":         snippet.get("title", ""),
+            "channel_title": snippet.get("channelTitle", ""),
+            "channel_id":    snippet.get("channelId", ""),
             "thumbnail_url": thumb.get("url", ""),
             "view_count":    int(stats.get("viewCount", 0) or 0),
             "like_count":    int(stats.get("likeCount", 0) or 0),
             "published_at":  snippet.get("publishedAt", ""),
+            "duration_sec":  _parse_iso_duration(item.get("contentDetails", {}).get("duration", "")),
+            "tags":          list(snippet.get("tags") or [])[:25],
         })
     return results
+
+
+def search_videos(query: str, n: int = 20, months: int = 12) -> list:
+    """
+    What is ranking on YouTube right now for `query`: long-form Music-category
+    videos from the last `months` months in YouTube's own relevance order, with
+    stats, duration and public tags.
+    Uses 2 API calls: search.list (100 quota units) + videos.list (1 unit).
+    """
+    api_key = _api_key()
+    if not api_key:
+        raise RuntimeError(
+            "YouTube API key not configured. "
+            "Add youtube.api_key to UltraFocusZone_Automation/config.json."
+        )
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(days=30 * months)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data = _yt_get(
+        "https://www.googleapis.com/youtube/v3/search"
+        f"?key={api_key}&q={urllib.parse.quote_plus(query)}"
+        "&part=id&type=video&videoDuration=long&order=relevance&videoCategoryId=10"
+        f"&relevanceLanguage=en&publishedAfter={since}"
+        f"&maxResults={min(n, 50)}"
+    )
+    video_ids = [
+        item["id"]["videoId"]
+        for item in data.get("items", [])
+        if item.get("id", {}).get("videoId")
+    ]
+    return _video_details(video_ids, api_key)
 
 
 def fetch_channel_thumbnails(channel_id: str, n: int = _SAMPLE_COUNT) -> list:

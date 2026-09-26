@@ -446,6 +446,12 @@ a:hover { text-decoration: underline; }
   transition: border-color .15s, background .15s, color .15s;
 }
 .title-chip:hover { border-color: var(--accent); }
+/* Step 4: research-driven SEO extras (alternatives, rationale, basis) */
+.seo-alts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.seo-alts .hint { width: 100%; margin: 0 0 2px; }
+.seo-alt-chip { font-size: 12.5px; text-align: left; cursor: pointer; }
+.seo-why  { margin-top: 8px; line-height: 1.45; }
+.seo-basis { margin-top: 4px; opacity: .8; }
 .title-chip-selected {
   border-color: var(--accent);
   background: #1a1830;
