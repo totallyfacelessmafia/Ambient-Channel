@@ -407,7 +407,11 @@ def _gen_slot(pid: str, slot: str, model: str, bg_path: Path, slug: str) -> bool
 
 
 def _run_step2_dual(pid: str) -> None:
-    """Generate Slot A (Kling v1.6) then Slot B (Seedance Pro) sequentially."""
+    """Generate Slot A (Seedance Lite) then Slot B (Seedance Pro) sequentially.
+
+    Both are camera_fixed — Kling was dropped from the default because it
+    produces zoom/forward-drift loops. Individual slots can still be
+    regenerated with any model via the per-slot dropdown."""
     orig_stdout = sys.stdout
     sys.stdout = _LogCapture(pid, orig_stdout)
     try:
@@ -419,7 +423,7 @@ def _run_step2_dual(pid: str) -> None:
         bg_path = Path(project["files"]["background"])
 
         state.set_progress(pid, 5)
-        ok_a = _gen_slot(pid, "a", "kling_v16",    bg_path, slug)
+        ok_a = _gen_slot(pid, "a", "seedance_lite", bg_path, slug)
         state.set_progress(pid, 55)
         ok_b = _gen_slot(pid, "b", "seedance_pro", bg_path, slug)
         state.set_progress(pid, 100)
