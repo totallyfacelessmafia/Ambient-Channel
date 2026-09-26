@@ -181,6 +181,10 @@ def write_with_claude(evidence: dict, log=print) -> tuple:
     draft = response.parsed_output
     if draft is None:
         raise RuntimeError("SEO writer: Claude returned no structured output; retry.")
+    # Strip stray quotes/braces that occasionally leak into the last string field.
+    draft.title      = _tidy(draft.title)
+    draft.alt_titles = [_tidy(t) for t in draft.alt_titles]
+    draft.rationale  = _tidy(draft.rationale)
 
     u = response.usage
     inp = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) \
@@ -196,6 +200,12 @@ def write_with_claude(evidence: dict, log=print) -> tuple:
 # ---------------------------------------------------------------------------
 # Assembly: enforce limits, append the exact parts
 # ---------------------------------------------------------------------------
+
+def _tidy(s: str) -> str:
+    """Collapse whitespace and drop JSON punctuation left at either end of a string."""
+    s = " ".join((s or "").split())
+    return s.strip(" \t\"'{}").rstrip(" \"}").strip()
+
 
 def _fit_title(t: str) -> str:
     t = " ".join((t or "").split())
