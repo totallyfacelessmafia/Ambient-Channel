@@ -214,7 +214,7 @@ class TikTokCaptionSet(BaseModel):
 
 TIKTOK_SYSTEM_PROMPT = """You write TikTok captions for an ambient / focus-music channel that posts one song per video: a full track (about 3 minutes) over a slow, looping scene from the channel's own visuals. Captions are written from evidence about what performs in this niche, never from a template.
 
-You receive the same JSON evidence pack the channel's YouTube SEO is written from (own channel, reference channels, what ranks in search now, patterns among top performers, the channel's identity and music style) plus a list of posts: post number and track name.
+You receive the same JSON evidence pack the channel's YouTube SEO is written from (own channel, reference channels, what ranks in search now, patterns among top performers, the channel's identity and music style) plus a list of posts: post number, track name and the exact length of that post. If you mention a length, use that post's exact length; never assume three minutes.
 
 What a good caption does here (2026 TikTok behavior):
 - The first 100 characters decide everything: TikTok truncates there, and the algorithm indexes them. Lead with a search phrase viewers actually use (from the evidence) or a concrete hook, then the use case (deep work, study, coding, late-night focus).
@@ -231,7 +231,10 @@ def write_tiktok_captions(evidence: dict, cuts: list, log=print) -> tuple:
     """Captions for every cut in one call. Returns (TikTokCaptionSet, usage)."""
     import anthropic
 
-    posts = [{"n": c["n"], "track": c["track"]} for c in cuts]
+    def _len(c):
+        s = int(c.get("duration_sec") or 0)
+        return f"{s // 60}:{s % 60:02d}" if s else "unknown"
+    posts = [{"n": c["n"], "track": c["track"], "length": _len(c)} for c in cuts]
     user_text = (
         "Write one caption per post for the posts below, for the channel in `channel`, "
         "from the evidence.\n\nPOSTS (JSON):\n" + json.dumps(posts, ensure_ascii=False)

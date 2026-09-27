@@ -461,7 +461,7 @@ a:hover { text-decoration: underline; }
   font-size: 12px; border: 1px dashed var(--border); background: transparent; }
 .tt-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .tt-title { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tt-caption { width: 100%; resize: vertical; font-size: 13px; }
+.tt-caption { width: 100%; resize: vertical; font-size: 13px; font-family: inherit; line-height: 1.4; }
 .tt-tags-row { display: flex; gap: 8px; align-items: center; }
 .tt-tags-row input { flex: 1; min-width: 0; font-size: 13px; }
 .title-chip-selected {
