@@ -5,8 +5,12 @@ Code: `dashboard/tiktok_cuts.py` (planning + render), `seo_generator.write_tikto
 (captions), `tasks.start_tiktok_cuts` (task), the "TikTok" panel on the project page.
 
 ## Format
-- One post per track in the long-form video's playlist: the full song (~3 min),
-  1080x1920, 24 fps, H.264, AAC. About 18 posts per long-form project.
+- Opt-in after Step 3: the project page asks "Do you want to create vertical
+  videos from this one?" and the operator picks how many (default 3). Not every
+  track becomes a post: playlists reuse songs across long-form videos.
+- Songs are chosen to avoid tracks that already have a vertical video anywhere
+  on the channel (least-used first, then playlist order); the panel shows the
+  order before creating. Each post is the full song (~3 min), 1080x1920, 24 fps.
 - Visuals: the channel's existing animated loops, rotated across the channel so no
   two posts share one while the pool lasts (36 loops today). Full-screen center
   crop of the 16:9 loop (operator's choice; it upscales ~3x, letterboxing was
@@ -40,6 +44,6 @@ honesty rules as the YouTube writer. Editable per post in the panel.
   app, every post lands private (SELF_ONLY) and is flipped public by hand. No
   scheduled publish exists on TikTok, so our scheduler posts at the planned time.
   Each cut already carries a `tiktok` block (status, scheduled_at, post_id, url).
-- Autopilot: stage exists behind the channel autopilot flag `tiktok_cuts`
-  (default off); no UI toggle yet.
+- Autopilot: stage exists behind the channel autopilot setting `tiktok_count`
+  (0 = off, default); no UI control yet.
 - Feedback loop from TikTok analytics (completion, saves, sound uses) into the research.

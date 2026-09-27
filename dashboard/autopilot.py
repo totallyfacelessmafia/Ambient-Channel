@@ -319,9 +319,10 @@ def _run_project_inner(pid: str) -> bool:
         _ledger_add(pid, "build", f"{song_count}-track render", 0.0)
     state.update_project(pid, step=4, status="idle")
 
-    # ── Stage 3b: TikTok cuts (channel autopilot flag; off by default) ──
-    if cfg.get("tiktok_cuts"):
-        if _stage(pid, "tiktok", tasks._run_tiktok_cuts, (pid,), "3b_tiktok") != "ok":
+    # ── Stage 3b: vertical videos (channel autopilot setting; 0 = off) ──
+    tt_count = int(cfg.get("tiktok_count") or 0)
+    if tt_count > 0:
+        if _stage(pid, "tiktok", tasks._run_tiktok_cuts, (pid, tt_count), "3b_tiktok") != "ok":
             tasks._record_quality(pid, "tiktok_cuts", False, "TikTok cuts failed; YouTube path continues")
             tasks._log(pid, "AUTOPILOT: TikTok cuts failed; continuing with the YouTube path.")
         else:

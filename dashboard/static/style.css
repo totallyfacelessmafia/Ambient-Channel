@@ -464,6 +464,13 @@ a:hover { text-decoration: underline; }
 .tt-caption { width: 100%; resize: vertical; font-size: 13px; font-family: inherit; line-height: 1.4; }
 .tt-tags-row { display: flex; gap: 8px; align-items: center; }
 .tt-tags-row input { flex: 1; min-width: 0; font-size: 13px; }
+.tt-ask { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.tt-ask-text { display: flex; flex-direction: column; gap: 4px; }
+.tt-ask-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tt-picks summary { cursor: pointer; }
+.tt-picks ol { margin: 6px 0 0 18px; font-size: 13px; color: var(--muted); columns: 2; }
+.tt-picks li { margin: 2px 0; break-inside: avoid; }
+.tt-remove { margin-left: auto; }
 .title-chip-selected {
   border-color: var(--accent);
   background: #1a1830;

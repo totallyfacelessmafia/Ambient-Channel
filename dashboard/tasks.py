@@ -929,8 +929,10 @@ def _run_step4_seo(pid: str) -> None:
 # Step 3b — TikTok cuts: one vertical post per song, captions from research
 # ---------------------------------------------------------------------------
 
-def _tiktok_captions(pid: str, project: dict, cuts: list) -> list:
-    """Write a caption for every cut from the research pack (one Claude call)."""
+def _tiktok_captions(pid: str, project: dict, cuts: list, only_missing: bool = True) -> list:
+    """Write captions from the research pack (one Claude call). By default only
+    cuts without a caption are written; the channel's existing captions are
+    shown to the writer so openings keep varying across posts."""
     from datetime import datetime
     import seo_generator as sg
     import seo_research as sr
@@ -938,9 +940,19 @@ def _tiktok_captions(pid: str, project: dict, cuts: list) -> list:
 
     cid      = project.get("channel_id", "")
     profile  = ch.get_channel(cid) or {}
+    targets  = [c for c in cuts if c.get("status") == "rendered" and (not only_missing or not c.get("caption"))]
+    if not targets:
+        _log(pid, "Captions: nothing to write.")
+        return cuts
+    existing = []
+    for p in state.projects_for_channel(cid):
+        for c in p.get("tiktok_cuts") or []:
+            if c.get("caption") and c not in targets:
+                existing.append(c["caption"])
     research = sr.ensure_fresh(cid, profile, log=lambda m: _log(pid, m))
     evidence = sr.build_evidence(cid, profile, project, research)
-    result, usage = sg.write_tiktok_captions(evidence, cuts, log=lambda m: _log(pid, m))
+    result, usage = sg.write_tiktok_captions(evidence, targets, existing_captions=existing[-40:],
+                                             log=lambda m: _log(pid, m))
     by_n = {c.n: c for c in result.captions}
     for c in cuts:
         w = by_n.get(c["n"])
@@ -966,7 +978,7 @@ def _finish_task(pid: str, error: str | None = None) -> None:
     )
 
 
-def _run_tiktok_cuts(pid: str, with_captions: bool = True) -> None:
+def _run_tiktok_cuts(pid: str, count: int = 3, with_captions: bool = True) -> None:
     orig_stdout = sys.stdout
     sys.stdout = _LogCapture(pid, orig_stdout)
     try:
@@ -974,8 +986,8 @@ def _run_tiktok_cuts(pid: str, with_captions: bool = True) -> None:
         project = state.get_project(pid)
         if project is None:
             return
-        cuts = tc.render_all(pid, log=lambda m: _log(pid, m),
-                             progress=lambda pct: state.set_progress(pid, pct))
+        cuts = tc.create_cuts(pid, count, log=lambda m: _log(pid, m),
+                              progress=lambda pct: state.set_progress(pid, pct))
         if with_captions:
             try:
                 _tiktok_captions(pid, project, cuts)
@@ -998,8 +1010,8 @@ def _run_tiktok_captions(pid: str) -> None:
             return
         cuts = project.get("tiktok_cuts") or []
         if not cuts:
-            raise RuntimeError("No TikTok cuts yet. Render the cuts first.")
-        _tiktok_captions(pid, project, cuts)
+            raise RuntimeError("No vertical videos yet. Create some first.")
+        _tiktok_captions(pid, project, cuts, only_missing=False)
         _finish_task(pid)
     except Exception as exc:
         _log(pid, f"ERROR: {exc}")
@@ -1025,8 +1037,8 @@ def _start_side_task(pid: str, label: str, target, args: tuple) -> bool:
     return True
 
 
-def start_tiktok_cuts(pid: str) -> bool:
-    return _start_side_task(pid, "3b_tiktok", _run_tiktok_cuts, (pid,))
+def start_tiktok_cuts(pid: str, count: int = 3) -> bool:
+    return _start_side_task(pid, "3b_tiktok", _run_tiktok_cuts, (pid, count))
 
 
 def start_tiktok_captions(pid: str) -> bool:

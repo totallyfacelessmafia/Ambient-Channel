@@ -1043,8 +1043,16 @@ def project_detail(pid):
         abort(404)
     mdir = ch.music_dir(project.get("channel_id", "")) if project.get("channel_id") else MUSIC_DIR
     song_total = len([p for p in mdir.glob("*.mp3") if not p.name.startswith("._")])
+    tt_candidates = []
+    if project.get("step", 0) >= 3 and (project.get("song_config") or {}).get("songs"):
+        import tiktok_cuts as tc
+        try:
+            tt_candidates = tc.candidate_songs(pid)
+        except Exception:
+            tt_candidates = []
     return render_template("project.html", project=project, song_total=song_total,
-                           default_loop_model=_default_loop_model(project))
+                           default_loop_model=_default_loop_model(project),
+                           tt_candidates=tt_candidates)
 
 
 # ---------------------------------------------------------------------------
@@ -1265,7 +1273,30 @@ def tiktok_render(pid):
         return jsonify(ok=False, error="Task already running")
     if not (project.get("song_config") or {}).get("songs"):
         return jsonify(ok=False, error="Render the long-form video first (Step 3) so the playlist is known.")
-    tasks.start_tiktok_cuts(pid)
+    import tiktok_cuts as tc
+    available = len(tc.candidate_songs(pid))
+    if available == 0:
+        return jsonify(ok=False, error="Every track in this playlist already has a vertical video.")
+    try:
+        count = int(request.form.get("count", 3))
+    except (TypeError, ValueError):
+        count = 3
+    count = max(1, min(count, available))
+    tasks.start_tiktok_cuts(pid, count)
+    return jsonify(ok=True, count=count)
+
+
+@app.route("/project/<pid>/tiktok/<int:n>/remove", methods=["POST"])
+@auth.login_required
+def tiktok_remove(pid, n):
+    project = state.get_project(pid)
+    if project is None:
+        return jsonify(ok=False, error="Project not found"), 404
+    if tasks.is_running(pid):
+        return jsonify(ok=False, error="Task already running")
+    import tiktok_cuts as tc
+    if not tc.remove_cut(pid, n):
+        return jsonify(ok=False, error="No such cut"), 404
     return jsonify(ok=True)
 
 

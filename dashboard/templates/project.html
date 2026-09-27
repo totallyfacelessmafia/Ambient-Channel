@@ -563,21 +563,23 @@
     {% endif %}
   </div><!-- /step3 -->
 
-  {# ── Step 3b: TikTok, one song per post. Songs come from the Step 3 playlist. ── #}
+  {# ── After Step 3: vertical videos for TikTok, opt-in, one song per post. ── #}
   {% set _tt = project.tiktok_cuts or [] %}
   {% set _songs = (project.song_config or {}).get('songs') or [] %}
+  {% set _cands = tt_candidates or [] %}
+  {% set _fresh = _cands|selectattr('used_before', 'equalto', 0)|list|length %}
   {% set _tt_running = project.status == 'running' and project.task.step_running in ('3b_tiktok', '3b_captions') %}
   {% if project.step >= 3 and (_songs or _tt) %}
   <div class="step-panel" id="tiktok-panel">
     <div class="step-panel-header">
-      <h2>TikTok — One Song per Post</h2>
-      {% if _tt %}<span class="badge badge-done">{{ _tt|selectattr('status', 'equalto', 'rendered')|list|length }}/{{ _tt|length }} rendered</span>{% endif %}
+      <h2>Vertical Videos for TikTok</h2>
+      {% if _tt %}<span class="badge badge-done">{{ _tt|selectattr('status', 'equalto', 'rendered')|list|length }} made</span>{% endif %}
     </div>
 
     {% if _tt_running %}
       <div class="task-running">
         <div class="spinner"></div>
-        <span>{% if project.task.step_running == '3b_tiktok' %}Rendering vertical cuts, one per song…{% else %}Writing captions from research…{% endif %}</span>
+        <span>{% if project.task.step_running == '3b_tiktok' %}Rendering vertical videos, one per song…{% else %}Writing captions from research…{% endif %}</span>
         <span class="elapsed" id="elapsed">0:00</span>
       </div>
       <div class="progress-bar-wrap">
@@ -585,23 +587,43 @@
       </div>
       <pre class="log-box" id="log-box">{{ project.task.log|join('\n') }}</pre>
     {% else %}
-      <p class="hint">Each track in this video's playlist becomes a 1080×1920 post with its own loop from the channel's pool, no overlays. Captions are written from the same research as the YouTube SEO.</p>
-      <div class="action-row" style="margin-bottom:12px">
-        <button class="btn btn-primary" onclick="ttRender('{{ project.id }}')">
-          {% if _tt %}↺ Re-render {{ _tt|length }} cuts{% else %}✦ Render {{ _songs|length }} cuts{% endif %}
-        </button>
-        {% if _tt %}
-        <button class="btn btn-ghost" onclick="ttCaptions('{{ project.id }}')">↺ Rewrite captions</button>
-        {% endif %}
+
+      {# ── The question ── #}
+      {% if _cands %}
+      <div class="tt-ask glass">
+        <div class="tt-ask-text">
+          <strong>Do you want to create vertical videos from this one?</strong>
+          <span class="hint">One song per video, full track, 1080×1920, its own loop from the channel's pool.
+            {{ _fresh }} of the {{ _cands|length }} remaining tracks have never been used in a vertical video on this channel; those are picked first.</span>
+        </div>
+        <div class="tt-ask-controls">
+          <label for="tt-count" class="hint">How many</label>
+          <input type="number" id="tt-count" class="form-select" min="1" max="{{ _cands|length }}" value="{{ [3, _cands|length]|min }}" style="width:80px">
+          <button class="btn btn-primary" onclick="ttRender('{{ project.id }}')">✦ Yes, create</button>
+        </div>
+        <details class="tt-picks">
+          <summary class="hint">Which songs would be used (in order)</summary>
+          <ol>
+            {% for d in _cands %}
+            <li>{{ d.track }}{% if d.used_before %} <span class="loop-slot-model-tag">already in {{ d.used_before }} vertical video{{ 's' if d.used_before > 1 }}</span>{% endif %}</li>
+            {% endfor %}
+          </ol>
+        </details>
+      </div>
+      {% elif _songs %}
+      <p class="hint">Every track in this playlist already has a vertical video.</p>
+      {% endif %}
+
+      {% if _tt %}
+      <div class="action-row" style="margin:12px 0">
+        <button class="btn btn-ghost btn-sm" onclick="ttCaptions('{{ project.id }}')">↺ Rewrite all captions</button>
       </div>
       {% if project.tiktok_captions and project.tiktok_captions.rationale %}
       <p class="hint seo-why"><strong>Caption approach:</strong> {{ project.tiktok_captions.rationale }}</p>
       {% endif %}
-
-      {% if _tt %}
       <div class="tt-list">
         {% for c in _tt %}
-        <div class="tt-row glass">
+        <div class="tt-row glass" id="tt-row-{{ c.n }}">
           <div class="tt-media">
             {% if c.file %}
             <video class="tt-video" src="{{ url_for('serve_file', fp=c.file|basename) }}"
@@ -618,6 +640,7 @@
               {% if c.duration_sec %}<span class="loop-slot-model-tag">{{ (c.duration_sec // 60)|int }}:{{ '%02d'|format((c.duration_sec % 60)|int) }}</span>{% endif %}
               {% set _ts = (c.tiktok or {}).get('status', 'idle') %}
               <span class="mv-pill mv-{{ 'live' if _ts == 'posted' else ('scheduled' if _ts == 'scheduled' else 'draft') }}">{{ 'not posted' if _ts == 'idle' else _ts }}</span>
+              <button class="btn btn-ghost btn-sm tt-remove" onclick="ttRemove('{{ project.id }}', {{ c.n }})" title="Delete this vertical video">✕ Remove</button>
             </div>
             <textarea id="tt-cap-{{ c.n }}" rows="3" class="tt-caption"
                       placeholder="Caption is written after rendering, or type your own">{{ c.caption }}</textarea>
@@ -1018,9 +1041,19 @@
 
   // ── Step 3b — TikTok cuts ───────────────────────────────────────────────
   function ttRender(pid) {
-    fetch(`/project/${pid}/tiktok/render`, { method: 'POST' })
+    const fd = new FormData();
+    const countEl = document.getElementById('tt-count');
+    fd.append('count', countEl ? countEl.value : '3');
+    fetch(`/project/${pid}/tiktok/render`, { method: 'POST', body: fd })
       .then(r => r.json())
       .then(j => { if (j.ok) { location.reload(); } else { alert(j.error || 'Could not start.'); } });
+  }
+
+  function ttRemove(pid, n) {
+    if (!confirm('Delete this vertical video and its file?')) return;
+    fetch(`/project/${pid}/tiktok/${n}/remove`, { method: 'POST' })
+      .then(r => r.json())
+      .then(j => { if (j.ok) { location.reload(); } else { alert(j.error || 'Could not remove.'); } });
   }
 
   function ttCaptions(pid) {

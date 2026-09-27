@@ -227,8 +227,11 @@ What a good caption does here (2026 TikTok behavior):
 """
 
 
-def write_tiktok_captions(evidence: dict, cuts: list, log=print) -> tuple:
-    """Captions for every cut in one call. Returns (TikTokCaptionSet, usage)."""
+def write_tiktok_captions(evidence: dict, cuts: list, existing_captions: list | None = None,
+                          log=print) -> tuple:
+    """Captions for the given cuts in one call. `existing_captions` are the
+    channel's posts already written, so new openings and hooks differ from
+    them. Returns (TikTokCaptionSet, usage)."""
     import anthropic
 
     def _len(c):
@@ -238,8 +241,11 @@ def write_tiktok_captions(evidence: dict, cuts: list, log=print) -> tuple:
     user_text = (
         "Write one caption per post for the posts below, for the channel in `channel`, "
         "from the evidence.\n\nPOSTS (JSON):\n" + json.dumps(posts, ensure_ascii=False)
-        + "\n\nEVIDENCE (JSON):\n" + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
     )
+    if existing_captions:
+        user_text += ("\n\nCAPTIONS ALREADY POSTED ON THIS CHANNEL (do not reuse their openings or hooks):\n"
+                      + json.dumps(existing_captions, ensure_ascii=False))
+    user_text += "\n\nEVIDENCE (JSON):\n" + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
     try:
         client = anthropic.Anthropic()
         response = client.messages.parse(

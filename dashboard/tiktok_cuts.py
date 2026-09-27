@@ -8,6 +8,10 @@ generation cost.
 
 Decisions (operator, 2026-09-26, after the TikTok research in
 docs/tiktok-cuts.md):
+  - opt-in per long-form video: after Step 3 the operator chooses how many
+    vertical videos to make (not all 18; playlists reuse songs across videos)
+  - songs are chosen to avoid tracks that already have a vertical video
+    anywhere on the channel (least-used first, then playlist order)
   - one song per post, the full track (~3 min), 1080x1920 at 24 fps
   - visuals: the channel's EXISTING 16:9 loops, rotated across the channel so
     no two posts share one while the pool lasts; full-screen center crop
@@ -90,51 +94,106 @@ def clean_track_name(path: str) -> str:
     return stem.replace("_", " ").replace("-", " ").strip().title()
 
 
-def plan_cuts(pid: str) -> list:
+def _song_key(path: str) -> str:
+    """Songs are matched by file name: playlists reference the same tracks
+    from different directories (legacy root pool vs per-channel dir)."""
+    return Path((path or "").replace("\\", "/")).name.lower()
+
+
+def song_usage(cid: str) -> Counter:
+    """How many vertical videos across the channel already use each song."""
+    usage: Counter = Counter()
+    for p in state.projects_for_channel(cid):
+        for c in p.get("tiktok_cuts") or []:
+            if c.get("song"):
+                usage[_song_key(c["song"])] += 1
+    return usage
+
+
+def candidate_songs(pid: str) -> list:
     """
-    One entry per playlist track, each assigned the least-used loop in the
-    channel (ties broken by pool order), never reusing a loop within the
-    project while the pool has unused ones. Existing entries keep their
-    captions, files and TikTok state.
+    Playlist tracks that do not yet have a vertical video in THIS project,
+    ordered so the operator's next N picks are the ones least used across
+    the channel (a song that already has a TikTok post elsewhere comes last),
+    then playlist order.
     """
     project = state.get_project(pid)
     cid     = project.get("channel_id", "")
-    songs   = [s for s in ((project.get("song_config") or {}).get("songs") or []) if _resolve(s)]
-    if not songs:
-        raise RuntimeError("No playlist recorded for this project. Render the long-form video (Step 3) first.")
+    songs   = (project.get("song_config") or {}).get("songs") or []
+    already = {_song_key(c.get("song", "")) for c in (project.get("tiktok_cuts") or [])}
+    usage   = song_usage(cid)
+    out = []
+    for i, s in enumerate(songs):
+        r = _resolve(s)
+        if not r or _song_key(s) in already:
+            continue
+        out.append({"song": str(r), "track": clean_track_name(s),
+                    "used_before": usage[_song_key(s)], "index": i})
+    out.sort(key=lambda d: (d["used_before"], d["index"]))
+    return out
+
+
+def plan_new_cuts(pid: str, count: int) -> list:
+    """
+    Append `count` new cuts to the project's list: the least-used songs from
+    candidate_songs(), each paired with the least-used loop in the channel
+    (never reusing a loop within the project while the pool has unused ones).
+    Returns the full list (existing cuts untouched, new ones 'planned').
+    """
+    project  = state.get_project(pid)
+    cid      = project.get("channel_id", "")
+    existing = list(project.get("tiktok_cuts") or [])
+    picks    = candidate_songs(pid)[: max(0, int(count))]
+    if not picks:
+        raise RuntimeError("Every track in this playlist already has a vertical video.")
     pool = loop_pool(cid)
     if not pool:
         raise RuntimeError("This channel has no animated loops yet. Generate a loop in Step 2 first.")
 
-    existing = {c.get("song"): c for c in (project.get("tiktok_cuts") or [])}
-    usage    = _channel_usage(cid)
-    for c in existing.values():                     # don't count this project twice
-        if c.get("loop"):
-            usage[c["loop"]] -= 1
-    used_here: set = set()
-
-    cuts = []
-    for i, song in enumerate(songs, 1):
-        prev = existing.get(song)
-        if prev and prev.get("loop") in pool:
-            loop = prev["loop"]
-        else:
-            candidates = [l for l in pool if l not in used_here] or pool
-            loop = min(candidates, key=lambda l: (usage[l], pool.index(l)))
+    usage     = _channel_usage(cid)
+    used_here = {c.get("loop") for c in existing}
+    next_n    = max([c.get("n", 0) for c in existing], default=0) + 1
+    for d in picks:
+        candidates = [l for l in pool if l not in used_here] or pool
+        loop = min(candidates, key=lambda l: (usage[l], pool.index(l)))
         usage[loop] += 1
         used_here.add(loop)
-        cuts.append({
-            "n":        i,
-            "song":     str(_resolve(song)),
-            "track":    clean_track_name(song),
+        existing.append({
+            "n":        next_n,
+            "song":     d["song"],
+            "track":    d["track"],
             "loop":     loop,
-            "file":     (prev or {}).get("file"),
-            "status":   (prev or {}).get("status", "planned"),
-            "caption":  (prev or {}).get("caption", ""),
-            "hashtags": (prev or {}).get("hashtags", []),
-            "tiktok":   (prev or {}).get("tiktok") or {"status": "idle", "scheduled_at": None, "post_id": None, "url": None},
+            "file":     None,
+            "poster":   None,
+            "status":   "planned",
+            "caption":  "",
+            "hashtags": [],
+            "tiktok":   {"status": "idle", "scheduled_at": None, "post_id": None, "url": None},
         })
-    return cuts
+        next_n += 1
+    return existing
+
+
+def remove_cut(pid: str, n: int) -> bool:
+    """Delete one cut's files and entry. Numbers of the others stay stable."""
+    project = state.get_project(pid)
+    cuts = list(project.get("tiktok_cuts") or [])
+    keep = []
+    found = False
+    for c in cuts:
+        if c.get("n") == n:
+            found = True
+            for key in ("file", "poster"):
+                try:
+                    if c.get(key) and Path(c[key]).exists():
+                        Path(c[key]).unlink()
+                except OSError:
+                    pass
+        else:
+            keep.append(c)
+    if found:
+        state.update_project(pid, tiktok_cuts=keep)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -217,37 +276,38 @@ def ensure_posters(pid: str) -> int:
     return made
 
 
-def render_all(pid: str, log=print, progress=None) -> list:
-    """Plan (or re-plan) and render every cut for the project, saving state as
-    each one finishes so a crash keeps the finished ones."""
+def create_cuts(pid: str, count: int, log=print, progress=None) -> list:
+    """Plan `count` new cuts and render everything still pending, saving state
+    as each one finishes so a crash keeps the finished ones."""
     project = state.get_project(pid)
     slug    = project.get("slug") or pid
-    cuts    = plan_cuts(pid)
+    cuts    = plan_new_cuts(pid, count)
     VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
     free_gb = shutil.disk_usage(VIDEOS_DIR).free / 1e9
     if free_gb < 4:
         raise RuntimeError(f"Not enough disk space: {free_gb:.1f} GB free, need ~4 GB.")
 
-    pool_n = len(loop_pool(project.get("channel_id", "")))
-    log(f"TikTok cuts: {len(cuts)} songs, loops rotated from the channel's pool of {pool_n}; "
-        f"{WIDTH}x{HEIGHT} center crop, {encoder_args()[1]}.")
+    pending = [c for c in cuts if c.get("status") in ("planned", "error")]
+    pool_n  = len(loop_pool(project.get("channel_id", "")))
+    log(f"Vertical videos: {len(pending)} to render (songs not yet used on this channel first), "
+        f"loops rotated from the pool of {pool_n}; {WIDTH}x{HEIGHT} center crop, {encoder_args()[1]}.")
     state.update_project(pid, tiktok_cuts=cuts)
 
-    for i, c in enumerate(cuts):
+    for i, c in enumerate(pending):
         out = VIDEOS_DIR / f"{slug}_tt{c['n']:02d}.mp4"
-        log(f"[{c['n']:02d}/{len(cuts)}] {c['track']}  ←  {Path(c['loop']).name}")
+        log(f"[{i + 1}/{len(pending)}] {c['track']}  ←  {Path(c['loop']).name}")
         try:
             dur = render_cut(c["loop"], c["song"], out)
             poster = make_poster(out)
             c.update(file=str(out), status="rendered", duration_sec=round(dur, 1),
-                     poster=str(poster) if poster else None,
+                     poster=str(poster) if poster else None, error=None,
                      rendered_at=datetime.now().isoformat(timespec="seconds"))
         except Exception as e:
             c.update(file=None, status="error", error=str(e))
             log(f"   ERROR: {e}")
         state.update_project(pid, tiktok_cuts=cuts)
         if progress:
-            progress(int(100 * (i + 1) / len(cuts)))
-    ok = sum(1 for c in cuts if c["status"] == "rendered")
-    log(f"TikTok cuts: {ok}/{len(cuts)} rendered.")
+            progress(int(100 * (i + 1) / len(pending)))
+    ok = sum(1 for c in pending if c["status"] == "rendered")
+    log(f"Vertical videos: {ok}/{len(pending)} rendered.")
     return cuts
