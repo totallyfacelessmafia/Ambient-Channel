@@ -198,6 +198,88 @@ def write_with_claude(evidence: dict, log=print) -> tuple:
 
 
 # ---------------------------------------------------------------------------
+# TikTok captions: one call for a whole playlist of single-song posts
+# ---------------------------------------------------------------------------
+
+class TikTokCaption(BaseModel):
+    n: int = Field(description="The post number from the input list.")
+    caption: str = Field(description="Caption text without hashtags, 60-280 characters.")
+    hashtags: list[str] = Field(description="One to three specific hashtags, each starting with '#'.")
+
+
+class TikTokCaptionSet(BaseModel):
+    captions: list[TikTokCaption]
+    rationale: str = Field(description="One or two sentences on the evidence behind the caption approach.")
+
+
+TIKTOK_SYSTEM_PROMPT = """You write TikTok captions for an ambient / focus-music channel that posts one song per video: a full track (about 3 minutes) over a slow, looping scene from the channel's own visuals. Captions are written from evidence about what performs in this niche, never from a template.
+
+You receive the same JSON evidence pack the channel's YouTube SEO is written from (own channel, reference channels, what ranks in search now, patterns among top performers, the channel's identity and music style) plus a list of posts: post number and track name.
+
+What a good caption does here (2026 TikTok behavior):
+- The first 100 characters decide everything: TikTok truncates there, and the algorithm indexes them. Lead with a search phrase viewers actually use (from the evidence) or a concrete hook, then the use case (deep work, study, coding, late-night focus).
+- Second person, calm, no hype, no emoji walls (at most one emoji). Mention the track name naturally so the sound is findable.
+- Say once, in plain words and without a URL, that the full 1-hour session is on the channel's YouTube (use the channel name). Links are not clickable in captions, so never paste one.
+- One to three specific hashtags. Never #fyp, #viral or anything unrelated.
+- Vary the openings across the set: no two captions may start with the same three words, and the set should rotate through different use cases and hooks so a viewer who sees several never feels a pattern.
+- Honesty: never claim medical or psychological effects (ADHD, anxiety and the like) unless channel.niche names that audience; never claim audio technology the music_style does not state (binaural beats, 40 Hz, alpha waves). The AI-content label is set by the app, do not mention AI.
+- caption is 60 to 280 characters and contains no hashtags; hashtags go in their own field.
+"""
+
+
+def write_tiktok_captions(evidence: dict, cuts: list, log=print) -> tuple:
+    """Captions for every cut in one call. Returns (TikTokCaptionSet, usage)."""
+    import anthropic
+
+    posts = [{"n": c["n"], "track": c["track"]} for c in cuts]
+    user_text = (
+        "Write one caption per post for the posts below, for the channel in `channel`, "
+        "from the evidence.\n\nPOSTS (JSON):\n" + json.dumps(posts, ensure_ascii=False)
+        + "\n\nEVIDENCE (JSON):\n" + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+    )
+    try:
+        client = anthropic.Anthropic()
+        response = client.messages.parse(
+            model=SEO_MODEL,
+            max_tokens=16000,
+            thinking={"type": "adaptive"},
+            system=[{"type": "text", "text": TIKTOK_SYSTEM_PROMPT,
+                     "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": user_text}],
+            output_format=TikTokCaptionSet,
+        )
+    except anthropic.AuthenticationError as e:
+        raise RuntimeError("TikTok captions: Claude rejected the API key. Check ANTHROPIC_API_KEY.") from e
+    except anthropic.RateLimitError as e:
+        raise RuntimeError("TikTok captions: Claude rate limit hit. Try again in a minute.") from e
+    except anthropic.APIStatusError as e:
+        raise RuntimeError(f"TikTok captions: Claude API error {e.status_code}: {e.message}") from e
+    except anthropic.APIConnectionError as e:
+        raise RuntimeError(f"TikTok captions: could not reach the Claude API ({e}).") from e
+    except (TypeError, anthropic.AnthropicError) as e:
+        if "authentication" in str(e).lower() or "api_key" in str(e).lower():
+            raise RuntimeError("TikTok captions need a Claude API key: add ANTHROPIC_API_KEY to .env.local.") from e
+        raise
+    if response.stop_reason == "refusal":
+        raise RuntimeError("TikTok captions: Claude declined this request.")
+    result = response.parsed_output
+    if result is None:
+        raise RuntimeError("TikTok captions: no structured output; retry.")
+    for c in result.captions:
+        c.caption  = _tidy(c.caption)
+        c.hashtags = _clean_hashtags(c.hashtags)[:3]
+    result.rationale = _tidy(result.rationale)
+
+    u = response.usage
+    out = u.output_tokens or 0
+    pin, pout = _PRICES.get(SEO_MODEL, (5.00, 25.00))
+    cost = round((u.input_tokens or 0) * pin / 1e6 + out * pout / 1e6, 4)
+    log(f"TikTok captions ({SEO_MODEL}): {len(result.captions)} captions, "
+        f"{(u.input_tokens or 0):,} tokens in, {out:,} out (~${cost:.2f}).")
+    return result, {"cost_usd": cost}
+
+
+# ---------------------------------------------------------------------------
 # Assembly: enforce limits, append the exact parts
 # ---------------------------------------------------------------------------
 

@@ -99,10 +99,16 @@ MUSIC_DIR = Path(__file__).parent.parent / "music"
 
 
 # ---------------------------------------------------------------------------
-# On startup — recover any tasks that were running when server last died
+# Server start hook — called by the dev server (__main__) and wsgi.py only.
+# NOT at import: importing this module from a script or test must not mark
+# tasks that are running in the real server process as interrupted.
 # ---------------------------------------------------------------------------
 
-state.recover_crashed_tasks()
+def on_server_start() -> None:
+    """Recover any tasks that were running when the server last died."""
+    state.recover_crashed_tasks()
+
+
 ch.migrate_from_singleton()   # idempotent; runs once to create channels.json
 
 
@@ -1247,6 +1253,53 @@ def step2_slot_start(pid, slot):
     return _start_loop_slot(pid, slot)
 
 
+# ── Step 3b — TikTok cuts (one vertical post per song) ───────────────────────
+
+@app.route("/project/<pid>/tiktok/render", methods=["POST"])
+@auth.login_required
+def tiktok_render(pid):
+    project = state.get_project(pid)
+    if project is None:
+        return jsonify(ok=False, error="Project not found"), 404
+    if tasks.is_running(pid):
+        return jsonify(ok=False, error="Task already running")
+    if not (project.get("song_config") or {}).get("songs"):
+        return jsonify(ok=False, error="Render the long-form video first (Step 3) so the playlist is known.")
+    tasks.start_tiktok_cuts(pid)
+    return jsonify(ok=True)
+
+
+@app.route("/project/<pid>/tiktok/captions", methods=["POST"])
+@auth.login_required
+def tiktok_captions(pid):
+    project = state.get_project(pid)
+    if project is None:
+        return jsonify(ok=False, error="Project not found"), 404
+    if tasks.is_running(pid):
+        return jsonify(ok=False, error="Task already running")
+    if not project.get("tiktok_cuts"):
+        return jsonify(ok=False, error="No cuts yet. Render the cuts first.")
+    tasks.start_tiktok_captions(pid)
+    return jsonify(ok=True)
+
+
+@app.route("/project/<pid>/tiktok/<int:n>/caption", methods=["POST"])
+@auth.login_required
+def tiktok_save_caption(pid, n):
+    project = state.get_project(pid)
+    if project is None:
+        return jsonify(ok=False, error="Project not found"), 404
+    cuts = project.get("tiktok_cuts") or []
+    for c in cuts:
+        if c.get("n") == n:
+            c["caption"]  = request.form.get("caption", "").strip()
+            c["hashtags"] = [h if h.startswith("#") else "#" + h
+                             for h in request.form.get("hashtags", "").replace(",", " ").split() if h.strip("#")]
+            state.update_project(pid, tiktok_cuts=cuts)
+            return jsonify(ok=True, hashtags=c["hashtags"])
+    return jsonify(ok=False, error="No such cut"), 404
+
+
 # ── Step 2b — Music generation ────────────────────────────────────────────────
 # Operator account (suno.enabled=true in config.json): Suno or Stable Audio
 # Subscriber accounts: Stable Audio only
@@ -1762,6 +1815,10 @@ def api_project(pid):
         candidate_images=candidates_out,
         files=files_out,
         default_loop_model=_default_loop_model(p),
+        tiktok_cuts=[{**c, "file": _fname(c.get("file")), "loop": _fname(c.get("loop")),
+                      "song": _fname(c.get("song")), "poster": _fname(c.get("poster"))}
+                     for c in (p.get("tiktok_cuts") or [])],
+        tiktok_captions=p.get("tiktok_captions") or {},
         task=p["task"],
         song_config=p.get("song_config", {}),
         thumbnail_config=p.get("thumbnail_config", {"text_position": "top"}),
@@ -2113,6 +2170,7 @@ def research_add_channel():
 if __name__ == "__main__":
     _port = int(os.environ.get("PORT", 5000))
     _debug = os.environ.get("FLASK_ENV") != "production"
+    on_server_start()
     if os.environ.get("AUTOPILOT_SCHEDULER", "1") != "0":
         autopilot.start_scheduler()
     app.run(debug=_debug, port=_port, host="0.0.0.0", use_reloader=False)

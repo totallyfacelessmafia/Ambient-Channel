@@ -45,6 +45,9 @@ def _acquire_scheduler_lock():
     return fh
 
 
+import app as _app_module
+_app_module.on_server_start()   # crash recovery runs once per server process
+
 if os.environ.get("AUTOPILOT_SCHEDULER", "1") != "0":
     _scheduler_lock = _acquire_scheduler_lock()
     if _scheduler_lock is not None:

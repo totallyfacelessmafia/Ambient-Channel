@@ -43,6 +43,7 @@ STAGE_CAPS = {
     "music":  3600,      # N tracks at up to ~6 min each
     "build":  5400,      # 1-hour render, CPU worst case
     "seo":    600,       # research refresh (YouTube) + Claude writer
+    "tiktok": 1800,      # ~18 vertical renders at ~20 s each + one caption call
     "upload": 3600,
 }
 
@@ -317,6 +318,17 @@ def _run_project_inner(pid: str) -> bool:
             return False
         _ledger_add(pid, "build", f"{song_count}-track render", 0.0)
     state.update_project(pid, step=4, status="idle")
+
+    # ── Stage 3b: TikTok cuts (channel autopilot flag; off by default) ──
+    if cfg.get("tiktok_cuts"):
+        if _stage(pid, "tiktok", tasks._run_tiktok_cuts, (pid,), "3b_tiktok") != "ok":
+            tasks._record_quality(pid, "tiktok_cuts", False, "TikTok cuts failed; YouTube path continues")
+            tasks._log(pid, "AUTOPILOT: TikTok cuts failed; continuing with the YouTube path.")
+        else:
+            cap_cost = float(((state.get_project(pid) or {}).get("tiktok_captions") or {}).get("cost_usd") or 0)
+            if cap_cost:
+                _ledger_add(pid, "tiktok_captions", "TikTok captions (Claude)", cap_cost)
+        state.update_project(pid, step=4, status="idle")
 
     # ── Stage 4a: SEO ───────────────────────────────────────────────────
     if _stage(pid, "seo", tasks._run_step4_seo, (pid,), "4seo") != "ok":

@@ -563,6 +563,78 @@
     {% endif %}
   </div><!-- /step3 -->
 
+  {# ── Step 3b: TikTok, one song per post. Songs come from the Step 3 playlist. ── #}
+  {% set _tt = project.tiktok_cuts or [] %}
+  {% set _songs = (project.song_config or {}).get('songs') or [] %}
+  {% set _tt_running = project.status == 'running' and project.task.step_running in ('3b_tiktok', '3b_captions') %}
+  {% if project.step >= 3 and (_songs or _tt) %}
+  <div class="step-panel" id="tiktok-panel">
+    <div class="step-panel-header">
+      <h2>TikTok — One Song per Post</h2>
+      {% if _tt %}<span class="badge badge-done">{{ _tt|selectattr('status', 'equalto', 'rendered')|list|length }}/{{ _tt|length }} rendered</span>{% endif %}
+    </div>
+
+    {% if _tt_running %}
+      <div class="task-running">
+        <div class="spinner"></div>
+        <span>{% if project.task.step_running == '3b_tiktok' %}Rendering vertical cuts, one per song…{% else %}Writing captions from research…{% endif %}</span>
+        <span class="elapsed" id="elapsed">0:00</span>
+      </div>
+      <div class="progress-bar-wrap">
+        <div class="progress-bar-fill" id="progress-fill" style="width:{{ project.task.progress_pct }}%"></div>
+      </div>
+      <pre class="log-box" id="log-box">{{ project.task.log|join('\n') }}</pre>
+    {% else %}
+      <p class="hint">Each track in this video's playlist becomes a 1080×1920 post with its own loop from the channel's pool, no overlays. Captions are written from the same research as the YouTube SEO.</p>
+      <div class="action-row" style="margin-bottom:12px">
+        <button class="btn btn-primary" onclick="ttRender('{{ project.id }}')">
+          {% if _tt %}↺ Re-render {{ _tt|length }} cuts{% else %}✦ Render {{ _songs|length }} cuts{% endif %}
+        </button>
+        {% if _tt %}
+        <button class="btn btn-ghost" onclick="ttCaptions('{{ project.id }}')">↺ Rewrite captions</button>
+        {% endif %}
+      </div>
+      {% if project.tiktok_captions and project.tiktok_captions.rationale %}
+      <p class="hint seo-why"><strong>Caption approach:</strong> {{ project.tiktok_captions.rationale }}</p>
+      {% endif %}
+
+      {% if _tt %}
+      <div class="tt-list">
+        {% for c in _tt %}
+        <div class="tt-row glass">
+          <div class="tt-media">
+            {% if c.file %}
+            <video class="tt-video" src="{{ url_for('serve_file', fp=c.file|basename) }}"
+                   {% if c.poster %}poster="{{ url_for('serve_file', fp=c.poster|basename) }}"{% endif %}
+                   controls preload="none" playsinline></video>
+            {% else %}
+            <div class="tt-video tt-empty">{{ c.status }}</div>
+            {% endif %}
+          </div>
+          <div class="tt-main">
+            <div class="tt-title">
+              <span>{{ '%02d'|format(c.n) }} · {{ c.track }}</span>
+              <span class="loop-slot-model-tag" title="Loop used">{{ c.loop|basename }}</span>
+              {% if c.duration_sec %}<span class="loop-slot-model-tag">{{ (c.duration_sec // 60)|int }}:{{ '%02d'|format((c.duration_sec % 60)|int) }}</span>{% endif %}
+              {% set _ts = (c.tiktok or {}).get('status', 'idle') %}
+              <span class="mv-pill mv-{{ 'live' if _ts == 'posted' else ('scheduled' if _ts == 'scheduled' else 'draft') }}">{{ 'not posted' if _ts == 'idle' else _ts }}</span>
+            </div>
+            <textarea id="tt-cap-{{ c.n }}" rows="3" class="tt-caption"
+                      placeholder="Caption is written after rendering, or type your own">{{ c.caption }}</textarea>
+            <div class="tt-tags-row">
+              <input type="text" id="tt-tags-{{ c.n }}" class="form-select" value="{{ c.hashtags|join(' ') }}" placeholder="#hashtags">
+              <button class="btn btn-ghost btn-sm" onclick="ttSaveCaption('{{ project.id }}', {{ c.n }})">Save</button>
+            </div>
+            {% if c.error %}<div class="error-banner">{{ c.error }}</div>{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endif %}
+  </div><!-- /tiktok -->
+  {% endif %}
+
   <!-- ================================================================
        STEP 4 — SEO & YouTube Upload
   ================================================================ -->
@@ -941,6 +1013,31 @@
         } else {
           alert(j.error || 'Could not proceed.');
         }
+      });
+  }
+
+  // ── Step 3b — TikTok cuts ───────────────────────────────────────────────
+  function ttRender(pid) {
+    fetch(`/project/${pid}/tiktok/render`, { method: 'POST' })
+      .then(r => r.json())
+      .then(j => { if (j.ok) { location.reload(); } else { alert(j.error || 'Could not start.'); } });
+  }
+
+  function ttCaptions(pid) {
+    fetch(`/project/${pid}/tiktok/captions`, { method: 'POST' })
+      .then(r => r.json())
+      .then(j => { if (j.ok) { location.reload(); } else { alert(j.error || 'Could not start.'); } });
+  }
+
+  function ttSaveCaption(pid, n) {
+    const fd = new FormData();
+    fd.append('caption',  document.getElementById(`tt-cap-${n}`).value);
+    fd.append('hashtags', document.getElementById(`tt-tags-${n}`).value);
+    fetch(`/project/${pid}/tiktok/${n}/caption`, { method: 'POST', body: fd })
+      .then(r => r.json())
+      .then(j => {
+        if (!j.ok) { alert(j.error || 'Save failed.'); return; }
+        document.getElementById(`tt-tags-${n}`).value = (j.hashtags || []).join(' ');
       });
   }
 

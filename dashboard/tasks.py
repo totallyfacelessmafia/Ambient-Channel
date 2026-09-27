@@ -925,6 +925,114 @@ def _run_step4_seo(pid: str) -> None:
         sys.stdout = orig_stdout
 
 
+# ---------------------------------------------------------------------------
+# Step 3b — TikTok cuts: one vertical post per song, captions from research
+# ---------------------------------------------------------------------------
+
+def _tiktok_captions(pid: str, project: dict, cuts: list) -> list:
+    """Write a caption for every cut from the research pack (one Claude call)."""
+    from datetime import datetime
+    import seo_generator as sg
+    import seo_research as sr
+    import channels as ch
+
+    cid      = project.get("channel_id", "")
+    profile  = ch.get_channel(cid) or {}
+    research = sr.ensure_fresh(cid, profile, log=lambda m: _log(pid, m))
+    evidence = sr.build_evidence(cid, profile, project, research)
+    result, usage = sg.write_tiktok_captions(evidence, cuts, log=lambda m: _log(pid, m))
+    by_n = {c.n: c for c in result.captions}
+    for c in cuts:
+        w = by_n.get(c["n"])
+        if w:
+            c["caption"]  = w.caption
+            c["hashtags"] = w.hashtags
+    state.update_project(
+        pid, tiktok_cuts=cuts,
+        tiktok_captions={"rationale": result.rationale, "cost_usd": usage["cost_usd"],
+                         "written_at": datetime.now().isoformat(timespec="seconds")},
+    )
+    _log(pid, f"Caption approach: {result.rationale}")
+    return cuts
+
+
+def _finish_task(pid: str, error: str | None = None) -> None:
+    """Restore the project's pre-task status (a rendered Step 3 stays 'done')."""
+    project = state.get_project(pid) or {}
+    resume  = (project.get("task") or {}).get("resume_status") or "idle"
+    state.update_project(
+        pid, status="error" if error else resume,
+        task={"running": False, "step_running": None, "error": error, "resume_status": None},
+    )
+
+
+def _run_tiktok_cuts(pid: str, with_captions: bool = True) -> None:
+    orig_stdout = sys.stdout
+    sys.stdout = _LogCapture(pid, orig_stdout)
+    try:
+        import tiktok_cuts as tc
+        project = state.get_project(pid)
+        if project is None:
+            return
+        cuts = tc.render_all(pid, log=lambda m: _log(pid, m),
+                             progress=lambda pct: state.set_progress(pid, pct))
+        if with_captions:
+            try:
+                _tiktok_captions(pid, project, cuts)
+            except Exception as e:
+                _log(pid, f"Captions skipped: {e}")
+        _finish_task(pid)
+    except Exception as exc:
+        _log(pid, f"ERROR: {exc}")
+        _finish_task(pid, error=str(exc))
+    finally:
+        sys.stdout = orig_stdout
+
+
+def _run_tiktok_captions(pid: str) -> None:
+    orig_stdout = sys.stdout
+    sys.stdout = _LogCapture(pid, orig_stdout)
+    try:
+        project = state.get_project(pid)
+        if project is None:
+            return
+        cuts = project.get("tiktok_cuts") or []
+        if not cuts:
+            raise RuntimeError("No TikTok cuts yet. Render the cuts first.")
+        _tiktok_captions(pid, project, cuts)
+        _finish_task(pid)
+    except Exception as exc:
+        _log(pid, f"ERROR: {exc}")
+        _finish_task(pid, error=str(exc))
+    finally:
+        sys.stdout = orig_stdout
+
+
+def _start_side_task(pid: str, label: str, target, args: tuple) -> bool:
+    """Start a task that must not disturb the project's step/status when done."""
+    if is_running(pid):
+        return False
+    project = state.get_project(pid) or {}
+    resume  = project.get("status") if project.get("status") in ("idle", "done") else "idle"
+    state.update_project(
+        pid, status="running",
+        task={"running": True, "step_running": label, "progress_pct": 0, "log": [],
+              "error": None, "resume_status": resume},
+    )
+    t = threading.Thread(target=target, args=args, daemon=True)
+    _register(pid, t)
+    t.start()
+    return True
+
+
+def start_tiktok_cuts(pid: str) -> bool:
+    return _start_side_task(pid, "3b_tiktok", _run_tiktok_cuts, (pid,))
+
+
+def start_tiktok_captions(pid: str) -> bool:
+    return _start_side_task(pid, "3b_captions", _run_tiktok_captions, (pid,))
+
+
 def start_step4_seo(pid: str) -> bool:
     if is_running(pid):
         return False

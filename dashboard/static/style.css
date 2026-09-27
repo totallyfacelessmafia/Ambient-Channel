@@ -452,6 +452,18 @@ a:hover { text-decoration: underline; }
 .seo-alt-chip { font-size: 12.5px; text-align: left; cursor: pointer; }
 .seo-why  { margin-top: 8px; line-height: 1.45; }
 .seo-basis { margin-top: 4px; opacity: .8; }
+/* Step 3b: TikTok cuts (one vertical post per song) */
+.tt-list { display: flex; flex-direction: column; gap: 10px; }
+.tt-row { display: flex; gap: 14px; padding: 10px 12px; align-items: flex-start; }
+.tt-media { flex: none; }
+.tt-video { width: 108px; height: 192px; border-radius: 8px; background: #000; display: block; object-fit: cover; }
+.tt-empty { display: flex; align-items: center; justify-content: center; color: var(--muted);
+  font-size: 12px; border: 1px dashed var(--border); background: transparent; }
+.tt-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.tt-title { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tt-caption { width: 100%; resize: vertical; font-size: 13px; }
+.tt-tags-row { display: flex; gap: 8px; align-items: center; }
+.tt-tags-row input { flex: 1; min-width: 0; font-size: 13px; }
 .title-chip-selected {
   border-color: var(--accent);
   background: #1a1830;

@@ -440,6 +440,8 @@
       else if (p.task.step_running === '2b_beatoven') runMsg = 'Generating music via Beatoven (fal.ai)\u2026';
       else if (p.task.step_running === '2b_stable_audio') runMsg = 'Generating music via Stable Audio (fal.ai)\u2026';
       else if (p.task.step_running === 3) runMsg = 'Building 1-hour video (~10\u201315 min)\u2026';
+      else if (p.task.step_running === '3b_tiktok') runMsg = 'Rendering TikTok cuts (one per song)\u2026';
+      else if (p.task.step_running === '3b_captions') runMsg = 'Writing TikTok captions from research\u2026';
       else if (p.task.step_running === '4seo') runMsg = 'Generating SEO metadata\u2026';
       else if (p.task.step_running === '4upload') runMsg = 'Uploading to YouTube\u2026';
 
