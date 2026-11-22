@@ -252,3 +252,16 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .step-panel-collapsed { padding: 14px 24px !important; }
 .hint { color: var(--dim); font-size: 13px; }
 .badge { border-radius: 999px; font: 600 12px/1 var(--font); padding: 5px 10px; }
+
+/* ── Other pages ────────────────────────────────────────────────────────── */
+.research-header h1, .lib-title, .ob-header h1 { font-size: 30px; font-weight: 600; margin: 0 0 6px; }
+.lib-title { margin-bottom: 20px; }
+.subtitle, .section-subtitle { color: var(--muted); }
+.research-section, .ob-section, .bill-card, .bill-current { border-radius: 18px !important; }
+.research-fold > summary { cursor: pointer; list-style: none; }
+.research-fold > summary::-webkit-details-marker { display: none; }
+.research-fold > summary h2::after { content: "  +"; color: var(--accent2); font-weight: 500; }
+.research-fold[open] > summary h2::after { content: "  −"; }
+.research-fold:not([open]) { padding-bottom: 16px; }
+small, .form-group small { color: var(--dim); }
+.bill-card-current { border-color: var(--accent) !important; }

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Plan &amp; Billing — AmbiHub{% endblock %}
+{% block title %}Plan &amp; Billing · AmbiHub{% endblock %}
 
 {% block content %}
 <div class="billing-page">
@@ -19,9 +19,8 @@
   </div>
 
   {% if not configured %}
-  <div class="hv-errbar glass" style="margin-top:14px">
-    Billing isn't connected yet. Add your Stripe keys and price IDs to
-    <code>config.json</code> to enable checkout. The plans below are for preview.
+  <div class="sched-note" style="margin-top:14px">
+    {% if g.sees_vendors %}Billing isn't connected: add the Stripe keys and price IDs to config.json.{% else %}Checkout isn't open yet. The plans below are a preview.{% endif %}
   </div>
   {% endif %}
 
@@ -56,7 +55,7 @@
       .then(function(r){ return r.json(); })
       .then(function(j){
         if (j.ok && j.url) { location.href = j.url; }
-        else { alert(j.error || 'Could not start checkout.'); btn.disabled = false; btn.textContent = 'Choose plan'; }
+        else { alert(j.error || 'Could not start checkout.'); btn.disabled = false; btn.textContent = 'Choose'; }
       });
   }
   function openPortal() {

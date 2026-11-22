@@ -141,11 +141,11 @@
 
 <div class="lib-main" id="lib-main">
 
-    <h2 style="margin-bottom:20px; font-size:20px;">Image Library</h2>
+    <h1 class="lib-title">Image Library</h1>
 
     <!-- ── Generate bar ─────────────────────────────────────────────────── -->
     <div class="lib-generate-bar" id="lib-generate-bar" title="Drop your own JPG, PNG or WebP images here">
-      <input type="text" id="lib-prompt" placeholder="Scene prompt (leave blank for channel style)">
+      <input type="text" id="lib-prompt" placeholder="Describe a scene, or leave blank for your channel's look">
       <span class="lib-count-label">Images:</span>
       <select id="lib-count" class="lib-count-select">
         <option value="1">1</option>
@@ -153,9 +153,9 @@
         <option value="3">3</option>
         <option value="4" selected>4</option>
       </select>
-      <button class="btn btn-primary" id="lib-gen-btn" onclick="libGenerate()">&#10024; Generate</button>
+      <button class="btn btn-primary" id="lib-gen-btn" onclick="libGenerate()">Generate</button>
       <input type="file" id="lib-upload-input" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple style="display:none">
-      <button class="btn btn-ghost" id="lib-upload-btn" onclick="document.getElementById('lib-upload-input').click()">&#11014; Upload your own</button>
+      <button class="btn btn-ghost" id="lib-upload-btn" onclick="document.getElementById('lib-upload-input').click()">Upload</button>
     </div>
 
     <!-- ── Spinner (shown while generating) ─────────────────────────────── -->
@@ -184,7 +184,7 @@
       {% if not batches and not generating %}
       <div class="lib-empty" id="lib-empty">
         <div style="font-size:48px">&#128444;</div>
-        <p>No images yet. Enter a prompt above and click Generate, or upload your own.</p>
+        <p>No pictures yet. Generate some or upload your own.</p>
       </div>
       {% else %}
         {% for batch in batches %}
@@ -198,7 +198,7 @@
             <div class="lib-card" id="card-{{ img | replace('.', '-') | replace('_', '-') }}">
               <img src="{{ url_for('serve_file', fp=img) }}" alt="Generated image" loading="lazy">
               <div class="lib-card-actions">
-                <button class="btn btn-primary" data-img="{{ img }}" data-action="start">&#9654; Start Project</button>
+                <button class="btn btn-primary" data-img="{{ img }}" data-action="start">Start a video</button>
                 <button class="btn" data-img="{{ img }}" data-action="archive" title="Set aside: kept, but no video will use it">Archive</button>
                 <button class="btn btn-danger" data-img="{{ img }}" data-action="delete">&#128465;</button>
               </div>
@@ -215,7 +215,7 @@
     <div class="lib-used-section" id="lib-archived-section">
       <button class="lib-used-toggle" id="lib-archived-toggle" onclick="libToggleArchived()">
         <span class="lib-used-chevron">&#9658;</span>
-        Archived &mdash; {{ archived_images | length }} image{{ '' if archived_images | length == 1 else 's' }} set aside, never used for a video until restored
+        Archived ({{ archived_images | length }}): never used until you restore them
       </button>
       <div class="lib-used-body" id="lib-archived-body" style="display:none">
         <div class="lib-grid">
@@ -239,7 +239,7 @@
     <div class="lib-used-section" id="lib-used-section">
       <button class="lib-used-toggle" id="lib-used-toggle" onclick="libToggleUsed()">
         <span class="lib-used-chevron">&#9658;</span>
-        Used in Projects &mdash; <span id="lib-used-count">{{ used_images | length }}</span> image<span id="lib-used-plural">{{ '' if used_images | length == 1 else 's' }}</span>
+        Already used: <span id="lib-used-count">{{ used_images | length }}</span> image<span id="lib-used-plural">{{ '' if used_images | length == 1 else 's' }}</span>
       </button>
       <div class="lib-used-body" id="lib-used-body" style="display:none">
         <div class="lib-grid" id="lib-used-grid">
@@ -323,7 +323,7 @@ function buildCardHTML(img) {
   return '<div class="lib-card" id="card-' + safeid + '">'
     + '<img src="/files/' + img + '" alt="Library image" loading="lazy">'
     + '<div class="lib-card-actions">'
-    + '<button class="btn btn-primary" data-img="' + img + '" data-action="start">&#9654; Start Project</button>'
+    + '<button class="btn btn-primary" data-img="' + img + '" data-action="start">Start a video</button>'
     + '<button class="btn" data-img="' + img + '" data-action="archive" title="Set aside: kept, but no video will use it">Archive</button>'
     + '<button class="btn btn-danger" data-img="' + img + '" data-action="delete">&#128465;</button>'
     + '</div></div>';
@@ -495,7 +495,7 @@ function libAddUsedCard(filename, projectUrl) {
     section.innerHTML =
       '<button class="lib-used-toggle open" id="lib-used-toggle" onclick="libToggleUsed()">'
       + '<span class="lib-used-chevron">&#9658;</span>'
-      + ' Used in Projects &mdash; <span id="lib-used-count">0</span> image<span id="lib-used-plural">s</span>'
+      + ' Already used: <span id="lib-used-count">0</span> image<span id="lib-used-plural">s</span>'
       + '</button>'
       + '<div class="lib-used-body" id="lib-used-body"><div class="lib-grid" id="lib-used-grid"></div></div>';
     main.parentNode.insertBefore(section, main.nextSibling);

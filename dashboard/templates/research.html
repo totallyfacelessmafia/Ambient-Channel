@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Channel Research — UltraFocusZone{% endblock %}
+{% block title %}Research · AmbiHub{% endblock %}
 
 {% block content %}
 <div class="research-page">
@@ -7,8 +7,8 @@
   <!-- ── Header ── -->
   <div class="research-header">
     <div>
-      <h1>Channel Research</h1>
-      <p class="subtitle">Track competitors, spot trending videos, and steal winning title formulas.</p>
+      <h1>Research</h1>
+      <p class="subtitle">What's working on your channel and the channels you follow.</p>
     </div>
     <div class="research-controls">
       {% if research %}
@@ -21,7 +21,7 @@
         {% endif %}
       {% endif %}
       <button class="btn btn-primary" id="refresh-btn">
-        <span id="refresh-label">Refresh Data</span>
+        <span id="refresh-label">Refresh</span>
       </button>
     </div>
   </div>
@@ -30,10 +30,8 @@
   {% if not research %}
   <!-- ── Empty state ── -->
   <div class="research-empty">
-    <div class="research-empty-icon">&#128202;</div>
     <h2>No data yet</h2>
-    <p>Click <strong>Refresh Data</strong> to fetch recent videos from your channel and all reference channels.<br>
-       Requires a YouTube API key in <code>config.json</code>.</p>
+    <p>Press <strong>Refresh</strong> to load recent videos from your channel and the channels you follow.</p>
     {% if not channel.channel_id %}
     <p class="research-empty-warn">Your channel ID isn't set. Visit <a href="{{ url_for('onboarding') }}">Channel Setup</a> and fetch your channel first.</p>
     {% endif %}
@@ -46,8 +44,8 @@
   <div class="research-section trending-section">
     <div class="section-header">
       <div>
-        <h2>&#128293; Trending Now</h2>
-        <p class="section-subtitle">Videos performing 3× above their channel's average — steal their format.</p>
+        <h2>Trending now</h2>
+        <p class="section-subtitle">Videos getting 3x their channel's usual views.</p>
       </div>
     </div>
     <div class="trending-grid">
@@ -69,8 +67,8 @@
 
   <!-- ── Per-channel sections ── -->
   {% for ch in research.channels %}
-  <div class="research-section">
-    <div class="section-header">
+  <details class="research-section research-fold"{% if ch.is_own %} open{% endif %}>
+    <summary class="section-header">
       <div>
         <h2>
           {{ ch.name }}
@@ -82,7 +80,7 @@
           {% if ch.error %}&middot; <span class="text-danger">{{ ch.error }}</span>{% endif %}
         </p>
       </div>
-    </div>
+    </summary>
 
     {% if ch.videos %}
     <div class="research-thumb-grid">
@@ -107,21 +105,21 @@
     {% else %}
     <p class="muted" style="margin-top:8px">No videos found.</p>
     {% endif %}
-  </div>
+  </details>
   {% endfor %}
 
   <!-- ── Title Intelligence ── -->
   <div class="research-section">
     <div class="section-header">
       <div>
-        <h2>Title Intelligence</h2>
-        <p class="section-subtitle">Patterns extracted from {{ research.title_analysis.total_videos }} videos across all channels.</p>
+        <h2>Title patterns</h2>
+        <p class="section-subtitle">From {{ research.title_analysis.total_videos }} videos.</p>
       </div>
     </div>
     <div class="title-intel-grid">
 
       <div class="intel-card">
-        <h3>Top Keywords</h3>
+        <h3>Top words</h3>
         <div class="keyword-cloud">
           {% for kw in research.title_analysis.top_keywords %}
           <span class="keyword-tag">{{ kw }}</span>
@@ -133,7 +131,7 @@
       </div>
 
       <div class="intel-card">
-        <h3>Common Phrases</h3>
+        <h3>Common phrases</h3>
         {% if research.title_analysis.top_phrases %}
         <ul class="phrase-list">
           {% for phrase in research.title_analysis.top_phrases %}
@@ -146,8 +144,7 @@
       </div>
 
       <div class="intel-card">
-        <h3>Title Templates</h3>
-        <p class="intel-hint">Copy-ready patterns from top-performing titles:</p>
+        <h3>Title templates</h3>
         {% if research.title_analysis.templates %}
         <ul class="template-list">
           {% for tmpl in research.title_analysis.templates %}
@@ -158,7 +155,7 @@
           {% endfor %}
         </ul>
         {% else %}
-        <p class="muted">Not enough data yet — refresh to analyze more titles.</p>
+        <p class="muted">Not enough data yet.</p>
         {% endif %}
       </div>
 
@@ -171,8 +168,8 @@
   <div class="research-section">
     <div class="section-header">
       <div>
-        <h2>Browse Any Channel</h2>
-        <p class="section-subtitle">Preview a channel's recent videos without saving it to your profile.</p>
+        <h2>Look up a channel</h2>
+        <p class="section-subtitle">See its recent videos without following it.</p>
       </div>
     </div>
     <div class="input-action-row" style="max-width:560px">
@@ -195,7 +192,7 @@ document.getElementById('refresh-btn').addEventListener('click', function() {
   var stat  = document.getElementById('refresh-status');
   btn.disabled = true;
   label.textContent = 'Refreshing…';
-  stat.textContent  = 'Fetching videos from YouTube API (this may take 10–20 seconds)…';
+  stat.textContent  = 'Loading videos, about 10 to 20 seconds…';
   stat.classList.remove('hidden', 'refresh-error');
 
   fetch('/research/refresh', { method: 'POST' })
@@ -208,14 +205,14 @@ document.getElementById('refresh-btn').addEventListener('click', function() {
         stat.textContent = 'Error: ' + data.error;
         stat.classList.add('refresh-error');
         btn.disabled = false;
-        label.textContent = 'Refresh Data';
+        label.textContent = 'Refresh';
       }
     })
     .catch(function() {
       stat.textContent = 'Request failed. Check your internet connection.';
       stat.classList.add('refresh-error');
       btn.disabled = false;
-      label.textContent = 'Refresh Data';
+      label.textContent = 'Refresh';
     });
 });
 
