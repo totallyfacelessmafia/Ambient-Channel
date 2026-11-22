@@ -609,7 +609,7 @@
         if (p.files.final_video) html += '<div class="final-path">' + esc(p.files.final_video) + '</div>';
         html += '</div>';
         html += '<div class="panel-actions" style="margin-top:8px">';
-        html += '<button class="btn btn-primary" onclick="panelApproveStep3(\'' + esc(p.id) + '\')">Proceed to SEO &amp; Upload &rarr;</button>';
+        html += '<button class="btn btn-primary" onclick="panelApproveStep3(\'' + esc(p.id) + '\')">Continue to upload</button>';
         html += '<button class="btn btn-ghost btn-sm" onclick="panelRerenderStep3(\'' + esc(p.id) + '\')" style="margin-left:8px">&#8635; Re-render</button>';
         html += '</div>';
 

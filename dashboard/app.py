@@ -919,7 +919,7 @@ def index():
         issues = (gate or {}).get("issues") or []
         if not issues:
             return "The channel manager stopped this one before upload."
-        first = str(issues[0]).strip()
+        first = str(issues[0]).strip().replace(" \u2014 ", ", ").replace("\u2014", ", ")
         for cut in (". ", ": ", " ("):
             if cut in first:
                 first = first.split(cut, 1)[0]

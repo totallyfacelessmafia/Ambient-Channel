@@ -4,11 +4,8 @@
 {% block content %}
 {% set day_names = {'mon':'Mon','tue':'Tue','wed':'Wed','thu':'Thu','fri':'Fri','sat':'Sat','sun':'Sun'} %}
 <div class="sched-page">
-  <div class="mv-head"><h1>Autopilot Schedule</h1></div>
-  <p class="sched-lede">Pick the days and the time. AmbiHub makes each video ahead of time,
-    uploads it as private, and YouTube publishes it at your time.
-    {% if email_ready %}You get an email to review each one first.{% else %}Each one waits on
-    your Home page for review until then.{% endif %}</p>
+  <div class="mv-head"><h1>Schedule</h1></div>
+  <p class="sched-lede">Each video is made ahead of time, uploaded private, and goes live at your time.</p>
 
   {% if not setup_done %}
   <div class="hv-errbar glass">Finish <a href="{{ url_for('onboarding') }}">Channel Setup</a>
@@ -18,13 +15,10 @@
     <a href="{{ url_for('oauth_start') }}">Connect YouTube</a> before turning the schedule on.</div>
   {% endif %}
   {% if not email_ready and g.sees_vendors %}
-  <div class="hv-errbar glass">Email is not set up on this server, so no review or failure emails
-    are sent. On this Mac you get a desktop notification instead; finished videos also wait under
-    "Awaiting your OK" on the Home page.</div>
+  <div class="sched-note">Email alerts are off. You get a desktop notification instead, and finished videos wait on Home.</div>
   {% endif %}
   {% if not scheduler_on %}
-  <div class="hv-errbar glass">The scheduler is not running in this server, so nothing will be
-    made automatically until it is started.</div>
+  <div class="hv-errbar glass">The scheduler is not running, so nothing is made automatically until AmbiHub is restarted.</div>
   {% endif %}
 
   <div class="sched-status glass">
@@ -38,7 +32,7 @@
 
   <div class="sched-grid">
     <section class="glass sched-card">
-      <h2>When to publish</h2>
+      <h2>When</h2>
 
       <div class="sched-field">
         <div class="sched-label">Days of the week</div>
@@ -52,7 +46,7 @@
       </div>
 
       <div class="sched-field">
-        <label class="sched-label" for="sched-time">Publish time</label>
+        <label class="sched-label" for="sched-time">Time</label>
         <input type="time" id="sched-time" class="form-select sched-time"
                value="{{ cfg.publish_time or '06:00' }}" step="300">
         <div class="sched-hint">
@@ -63,57 +57,52 @@
       </div>
 
       <div class="sched-field">
-        <label class="sched-label" for="sched-lead">Review window</label>
+        <label class="sched-label" for="sched-lead">Ready for you</label>
         <select id="sched-lead" class="form-select">
           {% for h in [12, 24, 36, 48, 72] %}
           <option value="{{ h }}"{% if (cfg.lead_hours|int) == h %} selected{% endif %}>{{ h }} hours before it goes live</option>
           {% endfor %}
         </select>
-        <div class="sched-hint">Each video is made and uploaded as private this far ahead,
-          so you can watch it and stop it if you want.</div>
+        <div class="sched-hint">Uploaded private this early, so you can watch it or stop it.</div>
       </div>
     </section>
 
     <section class="glass sched-card">
-      <h2>How each video is made</h2>
+      <h2>Each video</h2>
 
       <div class="sched-field">
-        <label class="sched-label" for="sched-model">Loop video model</label>
+        <label class="sched-label" for="sched-model">Loop style</label>
         <select id="sched-model" class="form-select">
           {% for m in models %}
           <option value="{{ m.id }}" data-cost="{{ m.cost }}"{% if m.selected %} selected{% endif %}>{{ m.label }}</option>
           {% endfor %}
         </select>
-        <div class="sched-hint">Every loop is measured before it is used. If the camera zooms,
-          tilts or slides, or the loop point shows a jump, the clip is thrown away and made
-          once more. If that fails too, the video uses a still-image loop and the review
-          email says so.</div>
+        <div class="sched-hint">Every loop is checked for camera moves and jumps before it is used.</div>
       </div>
 
       <div class="sched-field">
-        <label class="sched-label" for="sched-length">Video length</label>
+        <label class="sched-label" for="sched-length">Length</label>
         <select id="sched-length" class="form-select">
           {% for m in [60, 90, 120, 180] %}
           <option value="{{ m }}"{% if (cfg.target_minutes|int) == m %} selected{% endif %}>{% if m % 60 == 0 %}{{ m // 60 }} hour{% if m > 60 %}s{% endif %}{% else %}{{ m }} minutes{% endif %}</option>
           {% endfor %}
         </select>
-        <div class="sched-hint">Tracks are added until the mix reaches this length, least-played
-          tracks first, so videos rotate through your whole library. Longer videos take longer to make.</div>
+
       </div>
 
       <div class="sched-field">
-        <label class="sched-label" for="sched-fresh">New music tracks per video</label>
+        <label class="sched-label" for="sched-fresh">New songs per video</label>
         <input type="number" id="sched-fresh" class="form-select sched-num" min="0"
                max="{{ fresh_cap if fresh_cap is not none else 20 }}"
                value="{{ cfg.fresh_tracks if cfg.fresh_tracks is not none else 5 }}">
-        <div class="sched-hint">The rest of the video comes from this channel's own library.</div>
+        <div class="sched-hint">The rest comes from your library.</div>
       </div>
 
       <div class="sched-field">
-        <label class="sched-label" for="sched-tiktok">Vertical videos per video</label>
+        <label class="sched-label" for="sched-tiktok">Vertical clips per video</label>
         <input type="number" id="sched-tiktok" class="form-select sched-num" min="0" max="18"
                value="{{ cfg.tiktok_count or 0 }}">
-        <div class="sched-hint">One vertical post per song, cut from the finished video. 0 turns them off.</div>
+        <div class="sched-hint">0 turns them off.</div>
       </div>
 
       <div class="sched-cost" id="sched-cost"></div>
@@ -129,18 +118,15 @@
     <h2>Coming up</h2>
     <ul class="sched-upcoming" id="sched-upcoming"></ul>
     {% if quota.limit is not none %}
-    <div class="sched-hint">{{ quota.label }} plan: {{ quota.used }} of {{ quota.limit }} videos used this month.
-      Scheduled videos stop when the plan is used up.</div>
+    <div class="sched-hint">{{ quota.used }} of {{ quota.limit }} videos used this month on {{ quota.label }}.</div>
     {% endif %}
     {% if is_local %}
-    <div class="sched-hint">Videos are made while AmbiHub is running on this computer. If it is off
-      or asleep when a video is due, the video is made when it comes back, as long as there is
-      still time before its publish slot.</div>
+    <div class="sched-hint">Videos are made while AmbiHub is running on this computer.</div>
     {% endif %}
 
-    <h3 class="sched-sub">Planned videos</h3>
-    <div class="sched-hint">Give a date its title, thumbnail text and scene ahead of time. The video made
-      for that date follows the plan; anything left blank is chosen as usual.</div>
+    <details class="sched-plans"{% if planned %} open{% endif %}>
+    <summary class="sched-sub">Planned videos{% if planned %} ({{ planned|length }}){% endif %}</summary>
+    <div class="sched-hint">Set a date's title, thumbnail text or scene ahead of time. Blanks are chosen as usual.</div>
     {% if planned %}
     <table class="sched-queue sched-planned">
       <tbody>
@@ -164,6 +150,7 @@
       <button type="submit" class="btn btn-primary">Save plan</button>
       <span class="sched-saved" id="plan-saved"></span>
     </form>
+    </details>
 
     {% if queue %}
     <h3 class="sched-sub">Recent and scheduled videos</h3>

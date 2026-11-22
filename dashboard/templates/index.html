@@ -259,14 +259,14 @@ function releaseFromHome(pid, btn) {
 }
 
 function vetoVideo(pid, btn) {
-  if (!confirm('Keep this video private?\n\nIt will NOT go live at the scheduled time. It stays on your channel as a private draft, so nothing is lost — you can reschedule it later from the project page.')) return;
+  if (!confirm('Keep this video private?\n\nIt will NOT go live at the scheduled time. It stays on your channel as a private draft, so nothing is lost. You can reschedule it later from the project page.')) return;
   btn.disabled = true; btn.textContent = 'Cancelling…';
   fetch('/project/' + pid + '/veto', { method: 'POST' })
     .then(function(r){ return r.json(); })
     .then(function(j){
       if (j.ok) {
         var row = document.getElementById('await-' + pid);
-        if (row) { row.querySelector('.hv-vd').textContent = 'Kept private — will not go live.'; var a = row.querySelector('.hv-actions'); if (a) a.remove(); }
+        if (row) { row.querySelector('.hv-vd').textContent = 'Kept private. It will not go live.'; var a = row.querySelector('.hv-actions'); if (a) a.remove(); }
       } else { alert(j.error || 'Could not cancel.'); btn.disabled = false; btn.textContent = 'Keep Private'; }
     });
 }

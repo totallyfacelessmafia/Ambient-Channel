@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ project.title or 'Untitled Project' }} &mdash; UltraFocusZone{% endblock %}
+{% block title %}{{ project.title or 'Untitled Project' }} · AmbiHub{% endblock %}
 
 {% block content %}
 <div class="project-page">
@@ -55,10 +55,10 @@
   <section class="hold-banner" id="manager-hold" aria-label="On hold">
     <div class="hb-text">
       <div class="hb-title">On hold: the channel manager stopped this one before upload</div>
-      {% if issues %}<div class="hb-sub">{{ issues[0].split('. ')[0].split(': ')[0].rstrip('.') }}.</div>{% endif %}
+      {% if issues %}<div class="hb-sub">{{ issues[0].replace(' — ', ', ').replace('—', ', ').split('. ')[0].split(': ')[0].rstrip('.') }}.</div>{% endif %}
       {% if issues %}
       <details><summary>Show full notes ({{ issues|length }})</summary>
-        <ul>{% for reason in issues %}<li>{{ reason }}</li>{% endfor %}</ul>
+        <ul>{% for reason in issues %}<li>{{ reason.replace(' — ', ', ').replace('—', ', ') }}</li>{% endfor %}</ul>
         <div class="hb-sub" style="margin-top:8px">Or fix it and press Run Autopilot to have it checked again.</div>
       </details>
       {% endif %}
@@ -87,7 +87,7 @@
        id="step1-panel">
     <div class="step-panel-header{% if project.step > 1 %} clickable{% endif %}"
          {% if project.step > 1 %}onclick="goBackToStep('{{ project.id }}', 1)" title="Click to go back to Step 1"{% endif %}>
-      <h2>Step 1 &mdash; Generate AI Image</h2>
+      <h2>1. Picture</h2>
       {% if project.step > 1 %}<span class="badge badge-done">Approved</span>{% endif %}
     </div>
 
@@ -263,7 +263,7 @@
             Generate 4 Images
           </button>
         </div>
-        <p class="hint">Cinematic style is applied automatically. ~10&mdash;15 seconds.</p>
+        <p class="hint">Takes about 15 seconds.</p>
       {% endif %}
     {% endif %}
   </div><!-- /step1 -->
@@ -326,7 +326,7 @@
        id="step2-panel">
     <div class="step-panel-header{% if project.step > 2 %} clickable{% endif %}"
          {% if project.step > 2 %}onclick="goBackToStep('{{ project.id }}', 2)" title="Click to go back to Step 2"{% endif %}>
-      <h2>Step 2 — Generate Video Loop</h2>
+      <h2>2. Loop</h2>
       {% if project.step > 2 %}<span class="badge badge-done">Approved</span>
       {% elif project.step < 2 %}<span class="badge badge-locked">Locked</span>{% endif %}
     </div>
@@ -413,7 +413,7 @@
           </div>
           {% endfor %}
         </div><!-- /loop-comparison -->
-        <p class="hint">Not right? Regenerate with the same or another model. Each run costs only that model's price.</p>
+        <p class="hint">Not right? Make it again.</p>
 
       {% else %}
         <!-- No loop yet -->
@@ -437,7 +437,7 @@
             ✦ Generate Loop
           </button>
         </div>
-        <p class="hint">Generates one clip with the selected model (about 1 to 2 minutes). Preview it, then use it or regenerate. You pay per clip, so a redo costs one more run, not two.</p>
+        <p class="hint">About 1 to 2 minutes. Preview it, then use it or make it again.</p>
       {% endif %}
     {% endif %}
   </div><!-- /step2 -->
@@ -449,7 +449,7 @@
   <div class="step-panel {% if project.step < 3 %}step-panel-locked{% endif %}"
        id="step3-panel">
     <div class="step-panel-header">
-      <h2>Step 3 &mdash; Build 1-Hour Video</h2>
+      <h2>3. Video</h2>
       {% if project.step < 3 %}<span class="badge badge-locked">Locked</span>{% endif %}
     </div>
 
@@ -461,9 +461,9 @@
       <div class="task-running">
         <div class="spinner"></div>
         {% if project.task.step_running == '2b' %}
-        <span>Generating music via Suno &mdash; Chrome is open, do not close it&hellip;</span>
+        <span>Making music. Chrome is open, do not close it&hellip;</span>
         {% else %}
-        <span>Generating music tracks &mdash; about 15 seconds each; progress below&hellip;</span>
+        <span>Making music, about 15 seconds a song&hellip;</span>
         {% endif %}
         <span class="elapsed" id="elapsed">0:00</span>
       </div>
@@ -493,7 +493,7 @@
       <!-- Running -->
       <div class="task-running">
         <div class="spinner"></div>
-        <span>Building video &mdash; this takes ~10&mdash;15 minutes...</span>
+        <span>Building the video, about 10 to 15 minutes&hellip;</span>
         <span class="elapsed" id="elapsed">0:00</span>
       </div>
       <div class="progress-bar-wrap">
@@ -518,12 +518,10 @@
           </span>
         </div>
         <p class="hint" style="margin-bottom:12px">
-          Generates ambient tracks (190 seconds each) into this
-          channel's library, about 15 seconds per track, in the background.
+          New songs go into this channel's library.
           {% if music.allowance is not none %}
           Your plan includes {{ music.allowance }} more generated track{{ 's' if music.allowance != 1 else '' }} for this video.
           {% endif %}
-          Tracks a render needs but the library lacks are generated before the render.
         </p>
         <div class="hint" id="music-seed-status"
              style="margin-bottom:12px;{% if not music.seeding.running %} display:none{% endif %}">
@@ -582,7 +580,7 @@
           </button>
         </div>
       </form>
-      <p class="hint">Estimated time: 10&mdash;15 minutes</p>
+      <p class="hint">About 10 to 15 minutes</p>
 
       {% if project.files.final_video %}
       <!-- Video exists from a previous build — pipeline order: build above, proceed below -->
@@ -612,7 +610,7 @@
   {% if project.step >= 3 and (_songs or _tt) %}
   <div class="step-panel" id="tiktok-panel">
     <div class="step-panel-header">
-      <h2>Vertical Videos for TikTok</h2>
+      <h2>Vertical clips</h2>
       {% if _tt %}<span class="badge badge-done">{{ _tt|selectattr('status', 'equalto', 'rendered')|list|length }} made</span>{% endif %}
     </div>
 
@@ -633,8 +631,7 @@
       <div class="tt-ask glass">
         <div class="tt-ask-text">
           <strong>Do you want to create vertical videos from this one?</strong>
-          <span class="hint">One song per video, full track, 1080×1920, its own loop from the channel's pool.
-            {{ _fresh }} of the {{ _cands|length }} remaining tracks have never been used in a vertical video on this channel; those are picked first.</span>
+          <span class="hint">One clip per song. {{ _fresh }} of {{ _cands|length }} songs have never had one; those go first.</span>
         </div>
         <div class="tt-ask-controls">
           <label for="tt-count" class="hint">How many</label>
@@ -708,7 +705,7 @@
   <div class="step-panel {% if project.step < 4 and yt.upload_status not in ('uploading','done','error') %}step-panel-locked{% endif %}"
        id="step4-panel">
     <div class="step-panel-header">
-      <h2>Step 4 &mdash; SEO &amp; YouTube Upload</h2>
+      <h2>4. Title and upload</h2>
       {% if yt.upload_status == 'done' %}<span class="badge badge-done">Uploaded</span>
       {% elif project.step < 4 and yt.upload_status not in ('uploading','error') %}<span class="badge badge-locked">Locked</span>{% endif %}
     </div>
@@ -758,7 +755,7 @@
           {% elif yt.privacy == 'public' %}
           &#128994; Live and public now
           {% else %}
-          &#128274; Private draft &mdash; not scheduled, not public
+          Private draft: not scheduled, not public
           {% endif %}
         </p>
         <div class="manage-controls">
@@ -771,7 +768,7 @@
           <button class="btn btn-ghost btn-sm" onclick="vetoFromProject('{{ project.id }}')">Keep Private</button>
           {% endif %}
         </div>
-        <p class="hint" style="margin-top:8px">These act on the real video on YouTube. Scheduling keeps it private until the chosen time; Publish Now makes it public immediately.</p>
+        <p class="hint" style="margin-top:8px">These change the real video on YouTube. Publish Now makes it public right away.</p>
       </div>
 
     {% else %}
@@ -1068,7 +1065,7 @@
   }
 
   function vetoFromProject(pid) {
-    if (!confirm('Keep this video private?\n\nIt will NOT go live at the scheduled time. It stays on your channel as a private draft — you can reschedule it later.')) return;
+    if (!confirm('Keep this video private?\n\nIt will NOT go live at the scheduled time. It stays on your channel as a private draft, and you can reschedule it later.')) return;
     fetch(`/project/${pid}/veto`, { method: 'POST' })
       .then(r => r.json())
       .then(j => { if (j.ok) { location.reload(); } else { alert(j.error || 'Could not cancel.'); } });
