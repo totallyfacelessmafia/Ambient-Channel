@@ -247,6 +247,61 @@ def pause_for_credit(pid: str, detail: str = "") -> None:
             notifications.notify_credit(pid)
         except Exception:
             pass
+        _alert_fal_empty(p.get("title") or "", pid)
+
+
+# Operator alerts on the fal balance (Telegram). The empty alert fires when a
+# paid call is refused; the low alert needs an admin key to read the balance.
+FAL_EMPTY_REPEAT_H = 6        # one "empty" alert per this many hours, not one per video
+FAL_LOW_REPEAT_H   = 12       # while it stays low, remind this often
+BALANCE_WATCH_MIN  = 30
+_fal_alerts = {"empty": None, "low": None}
+
+
+def _alert_fal_empty(title: str = "", pid: str = "", now=None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    last = _fal_alerts["empty"]
+    if last and now - last < timedelta(hours=FAL_EMPTY_REPEAT_H):
+        return False
+    try:
+        import notifications
+        if not notifications.telegram_fal_empty(title, pid).get("ok"):
+            return False
+    except Exception:
+        return False
+    _fal_alerts["empty"] = now
+    return True
+
+
+def check_fal_balance(now=None):
+    """Read the balance (admin key only) and alert when it is low or empty.
+    Re-arms once it is topped up above the threshold. Returns the balance."""
+    import notifications
+    now = now or datetime.now(timezone.utc)
+    balance = fal_balance()
+    if balance is None:
+        return None
+    threshold = notifications.telegram_config()["low_balance_usd"]
+    if balance <= 0:
+        _alert_fal_empty(now=now)
+    elif balance < threshold:
+        last = _fal_alerts["low"]
+        if not last or now - last >= timedelta(hours=FAL_LOW_REPEAT_H):
+            if notifications.telegram_fal_low(balance, threshold).get("ok"):
+                _fal_alerts["low"] = now
+    else:
+        _fal_alerts["low"] = None
+        _fal_alerts["empty"] = None
+    return balance
+
+
+def _balance_watch_loop() -> None:
+    while True:
+        try:
+            check_fal_balance()
+        except Exception as exc:
+            print(f"[fal balance watch] error: {exc}")
+        time.sleep(BALANCE_WATCH_MIN * 60)
 
 
 def _fail(pid: str, msg: str) -> None:
@@ -945,6 +1000,8 @@ def start_scheduler() -> None:
     _scheduler_thread = threading.Thread(
         target=_scheduler_loop, daemon=True, name="autopilot-scheduler")
     _scheduler_thread.start()
+    # its own thread: the scheduler is busy for hours while a video builds
+    threading.Thread(target=_balance_watch_loop, daemon=True, name="fal-balance-watch").start()
 
 
 def start_run_async(pid: str) -> bool:

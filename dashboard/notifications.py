@@ -107,6 +107,76 @@ def _deliver(to: str, subject: str, html: str, text: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Telegram: operator alerts to the owner's phone. These name suppliers and
+# money, so they only ever go to the operator's own chat, never to clients.
+#
+#   "telegram": {"bot_token": "123:ABC...", "chat_id": "123456789",
+#                "low_balance_usd": 5}
+# (or TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID). Run dashboard/telegram_setup.py
+# once to find the chat id and send a test message.
+# ---------------------------------------------------------------------------
+
+LOW_BALANCE_USD = 5.0
+
+
+def telegram_config() -> dict:
+    import os
+    try:
+        j = json.loads(_CONFIG_FILE.read_text(encoding="utf-8")).get("telegram", {}) or {}
+    except (OSError, json.JSONDecodeError):
+        j = {}
+    try:
+        low = float(j.get("low_balance_usd", LOW_BALANCE_USD))
+    except (TypeError, ValueError):
+        low = LOW_BALANCE_USD
+    return {"bot_token": os.environ.get("TELEGRAM_BOT_TOKEN") or j.get("bot_token", ""),
+            "chat_id":   str(os.environ.get("TELEGRAM_CHAT_ID") or j.get("chat_id", "")),
+            "low_balance_usd": low}
+
+
+def telegram_configured() -> bool:
+    c = telegram_config()
+    return bool(c["bot_token"] and c["chat_id"])
+
+
+def _telegram_post(token: str, method: str, payload: dict) -> dict:
+    import urllib.request
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}",
+                                 data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read())
+
+
+def send_telegram(text: str) -> dict:
+    """One message to the operator's Telegram chat. Never raises."""
+    c = telegram_config()
+    if not (c["bot_token"] and c["chat_id"]):
+        return {"ok": False, "error": "Telegram not configured."}
+    try:
+        r = _telegram_post(c["bot_token"], "sendMessage",
+                           {"chat_id": c["chat_id"], "text": text[:3900],
+                            "disable_web_page_preview": True})
+        return {"ok": bool(r.get("ok")), "error": None if r.get("ok") else str(r)[:200]}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200]}
+
+
+def telegram_fal_empty(title: str = "", pid: str = "") -> dict:
+    """fal refused a paid call: the balance is used up (zero or below)."""
+    what = f"\nPaused: {title}" if title else ""
+    link = f"\n{_base_url()}/project/{pid}" if pid else ""
+    return send_telegram("AmbiHub: fal balance is empty or negative. Generation is paused."
+                         f"{what}\nTop up: https://fal.ai/dashboard/billing{link}")
+
+
+def telegram_fal_low(balance: float, threshold: float) -> dict:
+    return send_telegram(f"AmbiHub: fal balance is low, ${balance:.2f} left "
+                         f"(alert below ${threshold:.2f}; a 2-hour video uses about $1.70)."
+                         "\nTop up: https://fal.ai/dashboard/billing")
+
+
+# ---------------------------------------------------------------------------
 # High-level triggers (called from autopilot / upload). Each resolves the
 # channel owner from the project and never raises.
 # ---------------------------------------------------------------------------
