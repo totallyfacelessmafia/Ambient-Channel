@@ -14,13 +14,14 @@
     {% if hero.thumb %}style="background-image:url('/files/{{ hero.thumb }}')"{% endif %}>
     <div class="cine-hero-inner">
       <div class="cine-card">
-        <div class="cine-kicker{% if hero.held %} hold{% endif %}">{% if hero.held %}On hold{% else %}Next upload{% endif %}{% if hero.day %} · {{ hero.day }}{% endif %}</div>
+        <div class="cine-kicker{% if hero.held %} hold{% endif %}">{% if hero.credit %}Paused{% elif hero.held %}On hold{% else %}Next upload{% endif %}{% if hero.day %} · {{ hero.day }}{% endif %}</div>
         <div class="cine-title">{{ hero.title }}</div>
         <div class="cine-sub">{% if hero.held %}{{ hero.reason }}{% else %}{{ hero.state }}{% endif %}</div>
       </div>
       <div class="cine-actions">
         <a class="cine-btn {% if hero.held %}ghost{% else %}main{% endif %}" href="/project/{{ hero.id }}">{% if hero.held %}Review{% else %}Open{% endif %}</a>
-        {% if hero.held %}<button class="cine-btn main" onclick="releaseFromHome('{{ hero.id }}', this)">Release</button>{% endif %}
+        {% if hero.credit %}<button class="cine-btn main" onclick="continueFromHome('{{ hero.id }}', this)">Continue</button>
+        {% elif hero.held %}<button class="cine-btn main" onclick="releaseFromHome('{{ hero.id }}', this)">Release</button>{% endif %}
       </div>
     </div>
   </section>
@@ -255,6 +256,16 @@ function releaseFromHome(pid, btn) {
     .then(function(j){
       if (j.ok) { location.href = '/project/' + pid; }
       else { alert(j.error || 'Could not release.'); btn.disabled = false; btn.textContent = 'Release'; }
+    });
+}
+
+function continueFromHome(pid, btn) {
+  btn.disabled = true; btn.textContent = 'Continuing…';
+  fetch('/project/' + pid + '/autopilot/run', { method: 'POST' })
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if (j.ok) { location.href = '/project/' + pid; }
+      else { alert(j.error || 'Could not continue.'); btn.disabled = false; btn.textContent = 'Continue'; }
     });
 }
 

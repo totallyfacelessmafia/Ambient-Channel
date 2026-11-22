@@ -942,6 +942,8 @@ def index():
         yt = p.get("youtube") or {}
         if p.get("autopilot_state") == "held":
             return ("hold", "On hold")
+        if p.get("autopilot_state") == "credit":
+            return ("hold", "Paused")
         if yt.get("upload_status") == "done":
             return ("live", "Uploaded")
         if p.get("status") == "running":
@@ -955,7 +957,7 @@ def index():
          and (p.get("youtube") or {}).get("upload_status") != "done"],
         key=lambda p: p["scheduled_date"])
     # A hold whose date already passed is a missed slot, not today's job.
-    held_p = [p for p in all_proj if p.get("autopilot_state") == "held"
+    held_p = [p for p in all_proj if p.get("autopilot_state") in ("held", "credit")
               and (p.get("scheduled_date") or "9999") >= today.isoformat()]
     hero_p = (sorted(held_p, key=lambda p: p.get("scheduled_date") or "9999")[0] if held_p
               else (upcoming_p[0] if upcoming_p else None))
@@ -970,8 +972,12 @@ def index():
             # the clean picture, not the thumbnail: its baked-in title would sit under the card
             "thumb": _basename((hero_p.get("files") or {}).get("raw_image")) or _thumb(hero_p),
             "held": kind == "hold",
+            "credit": hero_p.get("autopilot_state") == "credit",
             "state": label,
-            "reason": _short_reason(hero_p) if kind == "hold" else "",
+            "reason": (("Out of generation credit. Top up, then press Continue." if g.sees_vendors
+                        else "Paused for a short while. It continues on its own.")
+                       if hero_p.get("autopilot_state") == "credit"
+                       else _short_reason(hero_p) if kind == "hold" else ""),
         }
     coming_up = []
     for p in upcoming_p:

@@ -67,6 +67,22 @@
   </section>
   {% endif %}
 
+  <!-- Out of generation credit: paused, finished steps kept -->
+  {% if project.autopilot_state == 'credit' %}
+  <section class="hold-banner" id="credit-hold" aria-label="Paused">
+    <div class="hb-text">
+      {% if g.sees_vendors %}
+      <div class="hb-title">Paused: fal is out of credit</div>
+      <div class="hb-sub">Top up at fal.ai, then press Continue. It also tries again every 30 minutes. Finished steps are kept.</div>
+      {% else %}
+      <div class="hb-title">Paused for a short while</div>
+      <div class="hb-sub">It continues on its own. Nothing you have made is lost.</div>
+      {% endif %}
+    </div>
+    <button class="btn-release" onclick="continueRun('{{ project.id }}', this)">Continue</button>
+  </section>
+  {% endif %}
+
   <!-- Autopilot: run every remaining step hands-free -->
   {% if project.youtube.upload_status != 'done' %}
   <div class="action-row" style="margin:6px 0 14px; align-items:center; gap:10px">
@@ -1055,6 +1071,14 @@
           if (btn) { btn.disabled = false; btn.textContent = '⚡ Run Autopilot'; }
         }
       });
+  }
+
+  function continueRun(pid, btn) {
+    btn.disabled = true; btn.textContent = 'Continuing…';
+    fetch(`/project/${pid}/autopilot/run`, { method: 'POST' })
+      .then(r => r.json())
+      .then(j => { if (j.ok) { startPolling(pid); location.reload(); }
+                   else { alert(j.error || 'Could not continue.'); btn.disabled = false; btn.textContent = 'Continue'; } });
   }
 
   function releaseHold(pid) {

@@ -204,6 +204,28 @@ def notify_held(pid: str, gate: str, reasons: list) -> dict:
                     text=f"{title} is on hold ({stage}): " + "; ".join(reasons) + f". Open: {link}")
 
 
+def notify_credit(pid: str) -> dict:
+    """Generation credit ran out mid-run: the video is paused, not failed."""
+    owner, title, p = _owner_and_title(pid)
+    if not owner:
+        return {"ok": False, "error": "No owner."}
+    import branding
+    link = f"{_base_url()}/project/{pid}"
+    if branding.sees_vendors(owner):
+        what = ("The fal account is out of credit. Top up at fal.ai/dashboard/billing, then press "
+                "Continue on the video, or leave it: AmbiHub tries again every 30 minutes.")
+    else:
+        what = "Generation is paused on our side. It continues on its own; nothing you have made is lost."
+    body = _shell(title, (
+        f'<p style="font-size:15px"><b>{title}</b> is paused.</p>'
+        f'<p style="color:#e8a85c;font-size:14px">{what}</p>'
+        f'<p style="color:#93a5ce;font-size:14px">Everything finished so far is kept, so nothing is paid for twice.</p>'
+        f'<p style="margin-top:18px"><a href="{link}" style="background:#4d82ff;'
+        f'color:#fff;text-decoration:none;padding:11px 22px;border-radius:8px;'
+        f'font-weight:600">Open the video</a></p>'))
+    return _deliver(owner, f"Paused: {title}", body, text=f"{title} is paused: {what} Open: {link}")
+
+
 def notify_failed(pid: str, reason: str) -> dict:
     """An autopilot run failed — alert the owner so a scheduled slot doesn't
     silently pass with no video."""

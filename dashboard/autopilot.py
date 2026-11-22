@@ -80,6 +80,16 @@ MAX_ATTEMPTS     = 3
 RETRY_WAIT_MIN   = 20
 MIN_FINISH_HOURS = 1.5
 
+# Out of generation credit: the video pauses (it is not failed and its tries
+# are not used up), the owner is told once, and the scheduler tries again on
+# its own every CREDIT_RETRY_MIN minutes. A try while the account is still
+# empty costs nothing: the first paid call is refused straight away.
+CREDIT_RETRY_MIN = 30
+CREDIT_MIN_USD   = 3.0      # balance a full video needs (about $1.70 plus a redo)
+_CREDIT_MARKERS  = ("exhausted balance", "insufficient balance", "insufficient credit",
+                    "insufficient funds", "user is locked", "top up your balance")
+_RUN_START_LINE  = "AUTOPILOT: starting hands-free run."
+
 # Only one autopilot run at a time — serializes GPU/CPU load and avoids the
 # known stdout-capture race between concurrent project threads.
 _runner_lock = threading.Lock()
@@ -178,7 +188,72 @@ def _will_retry(project: dict) -> bool:
     return now + timedelta(hours=MIN_FINISH_HOURS, minutes=RETRY_WAIT_MIN) < slot
 
 
+def credit_problem(pid: str) -> str:
+    """The line that says generation credit ran out during this run, or ""."""
+    p = state.get_project(pid) or {}
+    task = p.get("task") or {}
+    log = list(task.get("log") or [])
+    start = max((i for i, line in enumerate(log) if _RUN_START_LINE in line), default=-1)
+    for text in [task.get("error") or ""] + log[start + 1:]:
+        if any(m in str(text).lower() for m in _CREDIT_MARKERS):
+            return str(text)
+    return ""
+
+
+def fal_balance():
+    """The fal account balance in USD, or None when it can't be read. Needs
+    an admin-scoped key (fal.admin_key in config.json, or FAL_ADMIN_KEY): the
+    ordinary generation key is not allowed to read billing."""
+    import json, os, urllib.request
+    key = os.environ.get("FAL_ADMIN_KEY", "")
+    if not key:
+        try:
+            cfg = json.loads((Path(__file__).resolve().parent.parent
+                              / "UltraFocusZone_Automation" / "config.json").read_text())
+            key = (cfg.get("fal") or {}).get("admin_key", "")
+        except (OSError, ValueError):
+            key = ""
+    if not key:
+        return None
+    req = urllib.request.Request("https://api.fal.ai/v1/account/billing?expand=credits",
+                                 headers={"Authorization": f"Key {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            credits = (json.loads(r.read()) or {}).get("credits") or {}
+        return float(credits.get("current_balance"))
+    except Exception:
+        return None
+
+
+def pause_for_credit(pid: str, detail: str = "") -> None:
+    """Generation credit ran out: pause the video where it is. Finished stages
+    are kept, so nothing is paid for twice when it continues."""
+    p = state.get_project(pid) or {}
+    first = p.get("autopilot_state") != "credit"
+    tasks._log(pid, "AUTOPILOT: paused, generation credit ran out"
+                    + (f" ({detail.strip()[:160]})" if detail else "")
+                    + f". It tries again every {CREDIT_RETRY_MIN} minutes, or press Continue after topping up.")
+    state.update_project(
+        pid, status="idle", autopilot_state="credit",
+        # this try never really ran: give it back
+        autopilot_attempts=max(0, int(p.get("autopilot_attempts") or 1) - 1),
+        credit_paused_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        task={"running": False, "step_running": None,
+              "error": "Paused: fal balance exhausted. Top up, then press Continue."},
+    )
+    if first:
+        try:
+            import notifications
+            notifications.notify_credit(pid)
+        except Exception:
+            pass
+
+
 def _fail(pid: str, msg: str) -> None:
+    detail = credit_problem(pid)
+    if detail:
+        pause_for_credit(pid, detail)
+        return
     tasks._log(pid, f"AUTOPILOT ABORT: {msg}")
     state.update_project(
         pid, status="error", autopilot_state="failed",
@@ -307,8 +382,13 @@ def _run_project_inner(pid: str) -> bool:
                        f"Free up space on the drive; nothing was spent.")
             return False
 
+    balance = fal_balance()
+    if balance is not None and balance < CREDIT_MIN_USD:
+        pause_for_credit(pid, f"balance ${balance:.2f}, a video needs about ${CREDIT_MIN_USD:.2f}; nothing was spent")
+        return False
+
     state.update_project(pid, autopilot_state="running")
-    tasks._log(pid, "AUTOPILOT: starting hands-free run.")
+    tasks._log(pid, _RUN_START_LINE)
 
     # ── Stage 1: the scene image ────────────────────────────────────────
     # Every generation returns four images and a video uses one, so the
@@ -343,6 +423,9 @@ def _run_project_inner(pid: str) -> bool:
             for attempt in (1, 2):
                 if _stage(pid, "images", tasks._run_step1, (pid,), 1) == "ok":
                     break
+                if credit_problem(pid):
+                    _fail(pid, "image generation: out of credit")   # pauses, not fails
+                    return False
                 if attempt == 2:
                     _fail(pid, "image generation failed twice")
                     return False
@@ -436,6 +519,10 @@ def _run_project_inner(pid: str) -> bool:
             tasks._log(pid, "AUTOPILOT: the existing loop already passed its check, so it is used.")
         for attempt in (() if accepted else (1, 2)):
             if _stage(pid, "loop", tasks._run_step2_slot, (pid, "a", model), 2) != "ok":
+                detail = credit_problem(pid)
+                if detail:
+                    pause_for_credit(pid, detail)
+                    return False
                 why = "the video model did not return a clip"
                 tasks._log(pid, f"AUTOPILOT: loop attempt {attempt} failed.")
                 continue
@@ -489,6 +576,10 @@ def _run_project_inner(pid: str) -> bool:
         # The generator writes the ledger entry itself, for the tracks actually saved.
         if _stage(pid, "music", tasks._run_step2b_stable_audio,
                   (pid, prompt, fresh, owner), "2b_stable_audio") != "ok":
+            detail = credit_problem(pid)
+            if detail:
+                pause_for_credit(pid, detail)
+                return False
             tasks._record_quality(pid, "fresh_music", False,
                                   "fresh music generation failed — using library tracks only")
             tasks._log(pid, "AUTOPILOT: continuing with library music.")
@@ -726,6 +817,17 @@ def _retry_due(project: dict, now: datetime) -> bool:
     return now - last >= timedelta(minutes=RETRY_WAIT_MIN)
 
 
+def _credit_retry_due(project: dict, now: datetime) -> bool:
+    """A video paused for credit is tried again once CREDIT_RETRY_MIN has passed."""
+    try:
+        last = datetime.fromisoformat(project.get("autopilot_last_try") or "")
+    except ValueError:
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return now - last >= timedelta(minutes=CREDIT_RETRY_MIN)
+
+
 def _due_projects(cid: str, cfg: dict, now: datetime | None = None) -> list:
     """Videos to produce now: publish slot within lead_hours, still far
     enough ahead to finish, and not yet produced. Failed and interrupted
@@ -746,6 +848,8 @@ def _due_projects(cid: str, cfg: dict, now: datetime | None = None) -> list:
             continue
         if st in ("failed", "interrupted") and not _retry_due(p, now):
             continue
+        if st == "credit" and not _credit_retry_due(p, now):
+            continue
         if now + timedelta(hours=MIN_FINISH_HOURS) < slot <= now + timedelta(hours=lead):
             due.append((slot, p["id"]))
     due.sort()
@@ -761,7 +865,7 @@ def _mark_missed(cid: str, cfg: dict, now: datetime | None = None) -> list:
     for p in state.all_projects():
         if p.get("channel_id") != cid:
             continue
-        if p.get("autopilot_state") not in ("queued", "failed", "interrupted"):
+        if p.get("autopilot_state") not in ("queued", "failed", "interrupted", "credit"):
             continue
         slot = slot_utc(p.get("scheduled_date") or "", cfg)
         if slot is None or now + timedelta(hours=MIN_FINISH_HOURS) < slot:

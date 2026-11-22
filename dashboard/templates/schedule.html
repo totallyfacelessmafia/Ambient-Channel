@@ -168,6 +168,8 @@
             {%- elif q.state == 'failed' %}Failed
             {%- elif q.state == 'interrupted' %}Will resume
             {%- elif q.state == 'missed' %}Missed
+            {%- elif q.state == 'credit' %}Paused
+            {%- elif q.state == 'held' %}On hold
             {%- else %}{{ q.state }}{% endif -%}
           </span>{% if q.warnings %} <span class="sched-q-note">{{ q.warnings }} note{{ 's' if q.warnings != 1 else '' }}</span>{% endif %}</td>
         </tr>
