@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AmbiHub — AI YouTube Channel Automation</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=6">
-  <link rel="stylesheet" href="{{ url_for('static', filename='home.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='home.css') }}?v=2">
 </head>
 <body class="home-body">
 
@@ -42,27 +42,21 @@
     <!-- Floating thumbnail mockups -->
     <div class="hero-thumbs">
       <div class="hero-thumb hero-thumb-1">
-        <div class="hero-thumb-img" style="background: linear-gradient(135deg, #0a1628, #1a2a4a)">
-          <div class="hero-thumb-overlay">
-            <span class="hero-thumb-title">Deep Focus — Flow State</span>
-            <span class="hero-thumb-meta">1 Hour &bull; 84K views</span>
-          </div>
+        <div class="hero-thumb-img">
+          <img src="{{ url_for('static', filename='home/ceo-mode.jpg') }}" alt="CEO Mode, a two-hour deep work mix" width="640" height="360">
+          <span class="hero-thumb-badge">2:01:06</span>
         </div>
       </div>
       <div class="hero-thumb hero-thumb-2">
-        <div class="hero-thumb-img" style="background: linear-gradient(135deg, #0d1a0d, #1a3a1a)">
-          <div class="hero-thumb-overlay">
-            <span class="hero-thumb-title">Zero Distractions</span>
-            <span class="hero-thumb-meta">1 Hour &bull; 121K views</span>
-          </div>
+        <div class="hero-thumb-img">
+          <img src="{{ url_for('static', filename='home/dark-mode.jpg') }}" alt="Dark Mode, a one-hour night ambient mix" width="640" height="360">
+          <span class="hero-thumb-badge">1:04:56</span>
         </div>
       </div>
       <div class="hero-thumb hero-thumb-3">
-        <div class="hero-thumb-img" style="background: linear-gradient(135deg, #1a0a28, #2a1048)">
-          <div class="hero-thumb-overlay">
-            <span class="hero-thumb-title">Cognitive Horizon</span>
-            <span class="hero-thumb-meta">1 Hour &bull; 56K views</span>
-          </div>
+        <div class="hero-thumb-img">
+          <img src="{{ url_for('static', filename='home/deep-focus.jpg') }}" alt="Deep Focus, a one-hour focus session" width="640" height="360">
+          <span class="hero-thumb-badge">1:08:04</span>
         </div>
       </div>
     </div>
@@ -93,29 +87,29 @@
           <div class="step-num">01</div>
           <div class="step-icon">&#127775;</div>
           <h3>AI Scene Generation</h3>
-          <p>Enter a concept. FLUX Pro generates 4 cinematic candidate scenes. Pick your favorite — or let the channel style guide the AI automatically.</p>
-          <div class="step-tag">fal.ai FLUX Pro</div>
+          <p>Enter a concept and get 4 cinematic candidate scenes. Pick your favorite, or let the channel style guide the AI automatically.</p>
+          <div class="step-tag">4K AI imagery</div>
         </div>
         <div class="step-card">
           <div class="step-num">02</div>
           <div class="step-icon">&#127916;</div>
           <h3>Animated Loop</h3>
-          <p>Your scene becomes a seamless looping video — either a smooth Ken Burns pan or a fully AI-animated Kling clip with real motion.</p>
-          <div class="step-tag">Ken Burns / Kling AI</div>
+          <p>Your scene becomes a seamless looping video with a locked camera. Only the water, trees and light move, and every loop is checked before it is used.</p>
+          <div class="step-tag">Locked camera / AI animated</div>
         </div>
         <div class="step-card">
           <div class="step-num">03</div>
           <div class="step-icon">&#127925;</div>
           <h3>Music Generation</h3>
           <p>18 original ambient tracks generated to match your channel's style. Crossfaded into a 1-hour seamless audio session. Fully royalty-free.</p>
-          <div class="step-tag">Stable Audio (fal.ai)</div>
+          <div class="step-tag">Original music</div>
         </div>
         <div class="step-card">
           <div class="step-num">04</div>
           <div class="step-icon">&#128269;</div>
           <h3>SEO &amp; Thumbnail</h3>
           <p>Title, description, tags, and a click-optimized thumbnail — all generated to match your channel's niche and proven title patterns.</p>
-          <div class="step-tag">Claude AI</div>
+          <div class="step-tag">Research-driven SEO</div>
         </div>
         <div class="step-card">
           <div class="step-num">05</div>

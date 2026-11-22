@@ -17,6 +17,7 @@
       color: var(--text); padding: 9px 14px; font-size: 14px;
     }
     .lib-generate-bar input[type="text"]::placeholder { color: var(--muted); }
+    .lib-generate-bar.drag-over { border-color: var(--accent); background: rgba(61,107,255,.08); }
     .lib-count-label { color: var(--muted); font-size: 13px; white-space: nowrap; }
     .lib-count-select {
       background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
@@ -143,7 +144,7 @@
     <h2 style="margin-bottom:20px; font-size:20px;">Image Library</h2>
 
     <!-- ── Generate bar ─────────────────────────────────────────────────── -->
-    <div class="lib-generate-bar">
+    <div class="lib-generate-bar" id="lib-generate-bar" title="Drop your own JPG, PNG or WebP images here">
       <input type="text" id="lib-prompt" placeholder="Scene prompt (leave blank for channel style)">
       <span class="lib-count-label">Images:</span>
       <select id="lib-count" class="lib-count-select">
@@ -153,12 +154,20 @@
         <option value="4" selected>4</option>
       </select>
       <button class="btn btn-primary" id="lib-gen-btn" onclick="libGenerate()">&#10024; Generate</button>
+      <input type="file" id="lib-upload-input" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple style="display:none">
+      <button class="btn btn-ghost" id="lib-upload-btn" onclick="document.getElementById('lib-upload-input').click()">&#11014; Upload your own</button>
     </div>
 
     <!-- ── Spinner (shown while generating) ─────────────────────────────── -->
     <div class="lib-spinner" id="lib-spinner" {% if not generating %}style="display:none"{% endif %}>
       <div class="spinner-ring"></div>
-      <span>Generating images via fal.ai FLUX Pro&hellip; (<span id="lib-elapsed">0s</span>)</span>
+      <span>Generating images&hellip; (<span id="lib-elapsed">0s</span>)</span>
+    </div>
+
+    <!-- ── Upload status (shown while your own images upload) ───────────── -->
+    <div class="lib-spinner" id="lib-upload-status" style="display:none">
+      <div class="spinner-ring"></div>
+      <span id="lib-upload-text">Uploading&hellip;</span>
     </div>
 
     <!-- ── Error banner ──────────────────────────────────────────────────── -->
@@ -175,7 +184,7 @@
       {% if not batches and not generating %}
       <div class="lib-empty" id="lib-empty">
         <div style="font-size:48px">&#128444;</div>
-        <p>No images yet. Enter a prompt above and click Generate.</p>
+        <p>No images yet. Enter a prompt above and click Generate, or upload your own.</p>
       </div>
       {% else %}
         {% for batch in batches %}
@@ -190,6 +199,7 @@
               <img src="{{ url_for('serve_file', fp=img) }}" alt="Generated image" loading="lazy">
               <div class="lib-card-actions">
                 <button class="btn btn-primary" data-img="{{ img }}" data-action="start">&#9654; Start Project</button>
+                <button class="btn" data-img="{{ img }}" data-action="archive" title="Set aside: kept, but no video will use it">Archive</button>
                 <button class="btn btn-danger" data-img="{{ img }}" data-action="delete">&#128465;</button>
               </div>
             </div>
@@ -199,6 +209,30 @@
         {% endfor %}
       {% endif %}
     </div>
+
+    <!-- ── Archived ───────────────────────────────────────────────────────── -->
+    {% if archived_images %}
+    <div class="lib-used-section" id="lib-archived-section">
+      <button class="lib-used-toggle" id="lib-archived-toggle" onclick="libToggleArchived()">
+        <span class="lib-used-chevron">&#9658;</span>
+        Archived &mdash; {{ archived_images | length }} image{{ '' if archived_images | length == 1 else 's' }} set aside, never used for a video until restored
+      </button>
+      <div class="lib-used-body" id="lib-archived-body" style="display:none">
+        <div class="lib-grid">
+          {% for a in archived_images %}
+          <div class="lib-used-card" title="{{ a.why }}">
+            <img src="{{ url_for('serve_file', fp=a.name) }}" alt="Archived image" loading="lazy" data-img="{{ a.name }}">
+            <div class="lib-used-card-actions">
+              <button class="btn btn-primary" data-img="{{ a.name }}" data-action="restore">Restore</button>
+              <button class="btn btn-danger" data-img="{{ a.name }}" data-action="delete-archived" style="flex:none; padding:6px 12px;">&#128465;</button>
+            </div>
+            {% if a.why %}<div class="lib-batch-date" style="padding:0 12px 10px">{{ a.why }}</div>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
 
     <!-- ── Used in Projects ────────────────────────────────────────────────── -->
     {% if used_images %}
@@ -284,16 +318,19 @@ function libPoll() {
     .catch(function() {});
 }
 
+function buildCardHTML(img) {
+  var safeid = img.replace(/[._]/g, '-');
+  return '<div class="lib-card" id="card-' + safeid + '">'
+    + '<img src="/files/' + img + '" alt="Library image" loading="lazy">'
+    + '<div class="lib-card-actions">'
+    + '<button class="btn btn-primary" data-img="' + img + '" data-action="start">&#9654; Start Project</button>'
+    + '<button class="btn" data-img="' + img + '" data-action="archive" title="Set aside: kept, but no video will use it">Archive</button>'
+    + '<button class="btn btn-danger" data-img="' + img + '" data-action="delete">&#128465;</button>'
+    + '</div></div>';
+}
+
 function buildBatchHTML(batch) {
-  var cards = batch.images.map(function(img) {
-    var safeid = img.replace(/[._]/g, '-');
-    return '<div class="lib-card" id="card-' + safeid + '">'
-      + '<img src="/files/' + img + '" alt="Generated image" loading="lazy">'
-      + '<div class="lib-card-actions">'
-      + '<button class="btn btn-primary" data-img="' + img + '" data-action="start">&#9654; Start Project</button>'
-      + '<button class="btn btn-danger" data-img="' + img + '" data-action="delete">&#128465;</button>'
-      + '</div></div>';
-  }).join('');
+  var cards = batch.images.map(buildCardHTML).join('');
   return '<div class="lib-batch" id="batch-' + batch.id + '">'
     + '<div class="lib-batch-header">'
     + '<span class="lib-batch-prompt">' + batch.prompt + '</span>'
@@ -347,6 +384,86 @@ function libGenerate() {
       errBanner.style.display = '';
     });
 }
+
+// ---- Upload your own images ------------------------------------------------
+// One request per file (the server caps each request at 20 MB); the batch id
+// from the first reply is passed along so files dropped together share a batch.
+function libUploadFiles(fileList) {
+  var files = Array.prototype.slice.call(fileList || []).filter(function(f) { return f && f.size; });
+  if (!files.length) return;
+  var status    = document.getElementById('lib-upload-status');
+  var statusTxt = document.getElementById('lib-upload-text');
+  var errBanner = document.getElementById('lib-error-banner');
+  var btn       = document.getElementById('lib-upload-btn');
+  var errors    = [];
+  var batchId   = null;
+
+  btn.disabled = true;
+  status.style.display = '';
+  errBanner.style.display = 'none';
+
+  function finish() {
+    status.style.display = 'none';
+    btn.disabled = false;
+    if (errors.length) {
+      errBanner.textContent = 'Upload: ' + errors.join(' ');
+      errBanner.style.display = '';
+    }
+  }
+
+  function next(i) {
+    if (i >= files.length) { finish(); return; }
+    var file = files[i];
+    statusTxt.textContent = 'Uploading ' + (i + 1) + ' of ' + files.length + ': ' + file.name;
+    var fd = new FormData();
+    fd.append('images', file, file.name);
+    if (batchId) fd.append('batch_id', batchId);
+    fetch('/images/upload', { method: 'POST', body: fd })
+      .then(function(r) {
+        if (r.status === 413) throw new Error(file.name + ': larger than 20 MB.');
+        if (!r.ok) throw new Error(file.name + ': server error ' + r.status + '.');
+        return r.json();
+      })
+      .then(function(d) {
+        if (!d.ok) throw new Error(d.error || (file.name + ': upload failed.'));
+        (d.errors || []).forEach(function(e) { errors.push(e); });
+        batchId = d.batch.id;
+        libShowUploaded(d.batch, d.added || []);
+      })
+      .catch(function(e) { errors.push(e.message); })
+      .then(function() { next(i + 1); });
+  }
+  next(0);
+}
+
+function libShowUploaded(batch, added) {
+  var empty = document.getElementById('lib-empty');
+  if (empty) empty.style.display = 'none';
+  var existing = document.getElementById('batch-' + batch.id);
+  if (!existing) {
+    _knownBatchIds.add(batch.id);
+    document.getElementById('lib-batches').insertAdjacentHTML('afterbegin', buildBatchHTML(batch));
+    return;
+  }
+  var grid = existing.querySelector('.lib-grid');
+  if (grid) grid.insertAdjacentHTML('afterbegin', added.map(buildCardHTML).join(''));
+}
+
+(function() {
+  var bar   = document.getElementById('lib-generate-bar');
+  var input = document.getElementById('lib-upload-input');
+  input.addEventListener('change', function() {
+    libUploadFiles(this.files);
+    this.value = '';   // allow re-selecting the same file later
+  });
+  ['dragenter', 'dragover'].forEach(function(ev) {
+    bar.addEventListener(ev, function(e) { e.preventDefault(); bar.classList.add('drag-over'); });
+  });
+  ['dragleave', 'drop'].forEach(function(ev) {
+    bar.addEventListener(ev, function(e) { e.preventDefault(); bar.classList.remove('drag-over'); });
+  });
+  bar.addEventListener('drop', function(e) { libUploadFiles(e.dataTransfer.files); });
+})();
 
 function libStartProject(filename, btn) {
   btn.disabled = true;
@@ -501,8 +618,48 @@ document.getElementById('lib-batches').addEventListener('click', function(e) {
   var action = btn.getAttribute('data-action');
   var img = btn.getAttribute('data-img');
   if (!img) return;
-  if (action === 'delete') libDelete(img, btn);
-  if (action === 'start')  libStartProject(img, btn);
+  if (action === 'delete')  libDelete(img, btn);
+  if (action === 'archive') libArchive(img, btn);
+  if (action === 'start')   libStartProject(img, btn);
+});
+
+function libArchive(filename, btn) {
+  btn.disabled = true;
+  var fd = new FormData();
+  fd.append('filename', filename);
+  fetch('/images/archive', { method: 'POST', body: fd })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (!d.ok) { btn.disabled = false; alert(d.error || 'Could not archive.'); return; }
+      location.reload();
+    });
+}
+
+function libToggleArchived() {
+  var body = document.getElementById('lib-archived-body');
+  var toggle = document.getElementById('lib-archived-toggle');
+  var open = body.style.display === 'none';
+  body.style.display = open ? '' : 'none';
+  toggle.className = 'lib-used-toggle' + (open ? ' open' : '');
+}
+
+// Archived section: restore or delete for good
+document.addEventListener('click', function(e) {
+  var btn = e.target.closest('button[data-action="restore"], button[data-action="delete-archived"]');
+  if (!btn) return;
+  var img = btn.getAttribute('data-img');
+  if (!img) return;
+  var restore = btn.getAttribute('data-action') === 'restore';
+  if (!restore && !confirm('Permanently delete this image?')) return;
+  btn.disabled = true;
+  var fd = new FormData();
+  fd.append('filename', img);
+  fetch(restore ? '/images/unarchive' : '/images/delete', { method: 'POST', body: fd })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (!d.ok) { btn.disabled = false; alert(d.error || 'Failed.'); return; }
+      location.reload();
+    });
 });
 
 // Delegated click handler for used-in-projects section

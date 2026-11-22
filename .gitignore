@@ -2,11 +2,15 @@
 UltraFocusZone_Automation/config.json
 dashboard/users.json
 dashboard/projects.json
+dashboard/projects.lock
+dashboard/projects.*.tmp
 dashboard/channels.json
 dashboard/channel_profile.json
 dashboard/research_cache.json
 dashboard/image_library.json
 dashboard/image_library_*.json
+dashboard/music_library_*.json
+dashboard/music_seeds.json
 dashboard/yt_token*.json
 dashboard/logos/
 dashboard/style_refs/
@@ -66,3 +70,5 @@ desktop.ini
 # ── Env files (secrets) ──
 .env
 .env.local
+backups/
+._*

@@ -22,6 +22,7 @@ generation only spends YouTube quota every few days.
 import re
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 import research as rs
 
@@ -177,6 +178,106 @@ def _minutes(v: dict) -> int:
     return round((v.get("duration_sec") or 0) / 60)
 
 
+def title_leads(channel: dict) -> list:
+    """The channel's lead phrases: one, or several separated by semicolons."""
+    raw = str(channel.get("title_lead") or "")
+    return [" ".join(p.split()) for p in raw.split(";") if p.strip()]
+
+
+def lead_repeats(lead: str, scene: str) -> bool:
+    """True when the lead already holds the thumbnail words, so the title
+    would say them twice ("Deep Focus Music | Deep Focus | ...")."""
+    words = lambda s: " " + " ".join(re.findall(r"[a-z0-9']+", s.lower())) + " "
+    return bool(scene.strip()) and words(scene) in words(lead)
+
+
+def pick_lead(leads: list, recent_titles: list, scene: str = "") -> str:
+    """The lead for the next title: one the recent titles (newest first) have
+    not opened with, else the one used longest ago, so back-to-back videos
+    never open the same way. Ties go to the order the owner listed them.
+    A lead that holds this video's thumbnail words is skipped while another
+    lead is left."""
+    leads = [l for l in leads if not lead_repeats(l, scene)] or leads
+    if len(leads) <= 1:
+        return leads[0] if leads else ""
+    by_length = sorted(leads, key=len, reverse=True)      # "Focus Music for X" before "Focus Music"
+    last_use = {lead: len(recent_titles) for lead in leads}
+    for i in reversed(range(len(recent_titles))):
+        t = (recent_titles[i] or "").lower()
+        match = next((l for l in by_length if t.startswith(l.lower())), None)
+        if match:
+            last_use[match] = i
+    return max(leads, key=lambda l: last_use[l])
+
+
+def _recent_titles(cid: str, skip_pid: str = "") -> list:
+    """This channel's video titles, newest first, not counting skip_pid."""
+    import state
+    rows = []
+    for p in state.projects_for_channel(cid):
+        if p.get("id") == skip_pid:
+            continue
+        title = ((p.get("seo") or {}).get("title") or "").strip()
+        if title:
+            rows.append((p.get("scheduled_date") or p.get("created_at") or "", title))
+    return [t for _, t in sorted(rows, reverse=True)]
+
+
+def title_rules(channel: dict, project: dict | None = None) -> dict:
+    """The channel's standing title rules, as the writer and the assembler
+    both read them: a lead phrase every title opens with, whether a calendar
+    year is banned, and an optional pattern of segments. With several leads,
+    this video's lead is the one the channel's recent titles used longest ago."""
+    leads = title_leads(channel)
+    lead = leads[0] if leads else ""
+    if len(leads) > 1:
+        cid = channel.get("id") or (project or {}).get("channel_id") or ""
+        lead = pick_lead(leads, _recent_titles(cid, (project or {}).get("id", "")),
+                         (project or {}).get("title") or "")
+    return {
+        "lead":    lead,
+        "no_year": bool(channel.get("title_no_year")),
+        "pattern": " ".join(str(channel.get("title_pattern") or "").split()),
+    }
+
+
+def _video_minutes(project: dict) -> int:
+    """How long this video runs: measured from the tracks Step 3 rendered,
+    else the length setting, else the track count at the standard length."""
+    sc  = project.get("song_config") or {}
+    cid = project.get("channel_id") or ""
+    cf  = float(sc.get("crossfade_sec") or 2.0)
+    songs = [p for p in (sc.get("songs") or []) if Path(p).exists()]
+    if songs and cid:
+        try:
+            import music_library as ml
+            durs  = ml.durations(cid, songs)
+            total = ml.playlist_seconds((durs[Path(p).name] for p in songs), cf)
+            if total > 0:
+                return max(1, round(total / 60))
+        except Exception:
+            pass
+    for key in ("target_minutes", "duration_minutes"):
+        if int(sc.get(key) or 0) > 0:
+            return int(sc[key])
+    n = int(sc.get("count") or 0)
+    if n:
+        return max(1, round((n * 190 - (n - 1) * cf) / 60))
+    return int((project.get("generation") or {}).get("duration_minutes") or 60)
+
+
+def _length_label(minutes: int) -> str:
+    """How a title should state the length: whole hours when within eight
+    minutes of one, a half hour when within five, otherwise minutes."""
+    hours = round(minutes / 60)
+    if hours >= 1 and abs(minutes - hours * 60) <= 8:
+        return "1 Hour" if hours == 1 else f"{hours} Hours"
+    halves = round(minutes / 30)
+    if halves >= 3 and halves % 2 == 1 and abs(minutes - halves * 30) <= 5:
+        return f"{halves / 2:g} Hours"
+    return f"{minutes} Minutes"
+
+
 def _title_row(v: dict, with_channel: bool = False) -> dict:
     row = {
         "title":     v.get("title", ""),
@@ -279,18 +380,23 @@ def build_evidence(cid: str, channel: dict, project: dict, research: dict) -> di
     search_vids = [v for vids in (research.get("search") or {}).get("queries", {}).values() for v in vids]
 
     songs = (project.get("song_config") or {}).get("songs") or []
+    minutes = _video_minutes(project)
     return {
         "channel": {
             "name":        channel.get("channel_name", ""),
             "niche":       channel.get("niche", ""),
             "music_style": channel.get("music_style", ""),
             "vibe_tags":   channel.get("vibe_tags", []),
+            "title_rules": title_rules(channel, project),
         },
         "this_video": {
             "scene_name":   project.get("title") or "",
+            "series":       project.get("series") or (project.get("plan") or {}).get("series") or "",
+            "fixed_title":  " ".join(str((project.get("plan") or {}).get("title") or "").split()),
             "image_prompt": (project.get("prompt") or "")[:300],
-            "length_minutes": int((project.get("song_config") or {}).get("duration_minutes")
-                                  or (project.get("generation") or {}).get("duration_minutes") or 60),
+            "image_shows":  (project.get("loop_motion") or {}).get("scene", ""),
+            "length_minutes": minutes,
+            "length_label":   _length_label(minutes),
             "track_count":  len(songs),
         },
         "own_channel": {

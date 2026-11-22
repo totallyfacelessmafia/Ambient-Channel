@@ -13,21 +13,34 @@ Stage failure policies (decided 2026-07-17):
   images   -> retry once, then abort
   select   -> abort on hard failure (4K upscale inside already degrades)
   title    -> retry once, then abort
-  loop     -> retry once, then degrade to the zero-AI ambient loop
-  music    -> continue with the shared pool (recorded as quality warning)
+  loop     -> every clip is measured (loop_check): camera must be still and
+              the loop point clean. A clip that fails is thrown away and
+              the loop point clean, and the scene must visibly move. A clip
+              that fails is thrown away and generated once more; if that
+              fails too, the manager holds the video (a still image is not a
+              video, owner 2026-10-30)
+  music    -> continue with the channel's own library (recorded as quality warning)
   build    -> abort (local FFmpeg failures aren't transient)
   seo      -> abort
   upload   -> retry once, then abort
 Aborts and degradations are recorded via tasks._record_quality and the
 project lands in status="error" with the reason — never wedged.
+
+A scheduled video that fails is run again by the scheduler (it resumes from
+the last finished stage, so nothing is paid for twice) up to MAX_ATTEMPTS
+times while its publish time is still far enough ahead. A run cut off by a
+server restart is picked up the same way. The owner is emailed only when a
+video is given up on, not on every attempt.
 """
 
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import channels as ch
+import music_library as ml
 import state
 import tasks
 
@@ -57,7 +70,15 @@ LOOP_MODEL_COST = {
 }
 IMAGES_COST      = 0.24   # 4 FLUX Ultra candidates
 UPSCALE_COST     = 0.05
-MUSIC_TRACK_COST = 0.20   # Stable Audio 2.5 per track
+MUSIC_TRACK_COST = ml.TRACK_COST_USD   # Stable Audio 2.5 per track ($0.20)
+
+# Scheduled runs: how often a failed video is tried again, how long to wait
+# between tries, and how close to its publish time a run may still start
+# (a full run takes about 40 minutes; YouTube refuses a publish time that
+# has already passed by the time the upload finishes).
+MAX_ATTEMPTS     = 3
+RETRY_WAIT_MIN   = 20
+MIN_FINISH_HOURS = 1.5
 
 # Only one autopilot run at a time — serializes GPU/CPU load and avoids the
 # known stdout-capture race between concurrent project threads.
@@ -82,6 +103,18 @@ def _mark_running(pid: str, step_label) -> None:
     )
 
 
+def stage_cap(name: str, pid: str = "") -> int:
+    """Wall-time cap for a stage. The build scales with the video's length:
+    the 90-minute cap was set for 1-hour renders, and a 2-hour render on a
+    busy night ran past it (2026-10-26) while the encoder kept going."""
+    cap = STAGE_CAPS[name]
+    if name == "build" and pid:
+        sc = (state.get_project(pid) or {}).get("song_config") or {}
+        minutes = int(sc.get("target_minutes") or 0) or int(sc.get("count") or 18) * 190 // 60
+        cap = max(cap, int(minutes * 60 * 1.5) + 1800)
+    return cap
+
+
 def _stage(pid: str, name: str, fn, args: tuple, step_label) -> str:
     """
     Run one pipeline stage under a wall-time cap.
@@ -100,16 +133,17 @@ def _stage(pid: str, name: str, fn, args: tuple, step_label) -> str:
         except BaseException as exc:
             err.append(exc)
 
+    cap = stage_cap(name, pid)
     t = threading.Thread(target=_target, daemon=True, name=f"autopilot-{name}")
     t.start()
-    t.join(STAGE_CAPS[name])
+    t.join(cap)
 
     if t.is_alive():
         state.update_project(
             pid, status="error",
             task={"running": False, "step_running": None,
                   "error": f"Autopilot: stage '{name}' exceeded its "
-                           f"{STAGE_CAPS[name]}s time cap."},
+                           f"{cap}s time cap."},
         )
         return "timeout"
     if err:
@@ -126,16 +160,22 @@ def _stage(pid: str, name: str, fn, args: tuple, step_label) -> str:
 
 
 def _ledger_add(pid: str, stage: str, detail: str, cost: float) -> None:
-    project = state.get_project(pid) or {}
-    ledger = list(project.get("ledger") or [])
-    ledger.append({
-        "stage":    stage,
-        "detail":   detail,
-        "est_cost": round(cost, 2),
-        "at":       datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    })
-    total = round(sum(e.get("est_cost", 0) for e in ledger), 2)
-    state.update_project(pid, ledger=ledger, ledger_total=total)
+    state.add_ledger(pid, stage, detail, cost)
+
+
+def _will_retry(project: dict) -> bool:
+    """True when the scheduler will run this failed video again on its own."""
+    chan = ch.get_channel(project.get("channel_id", "") or "") or {}
+    cfg  = chan.get("autopilot") or {}
+    if not cfg.get("enabled") or not scheduler_running():
+        return False
+    if int(project.get("autopilot_attempts") or 0) >= MAX_ATTEMPTS:
+        return False
+    slot = slot_utc(project.get("scheduled_date") or "", cfg)
+    if slot is None:
+        return False
+    now = datetime.now(timezone.utc)
+    return now + timedelta(hours=MIN_FINISH_HOURS, minutes=RETRY_WAIT_MIN) < slot
 
 
 def _fail(pid: str, msg: str) -> None:
@@ -144,6 +184,12 @@ def _fail(pid: str, msg: str) -> None:
         pid, status="error", autopilot_state="failed",
         task={"running": False, "step_running": None, "error": f"Autopilot: {msg}"},
     )
+    project = state.get_project(pid) or {}
+    if _will_retry(project):
+        n = int(project.get("autopilot_attempts") or 0)
+        tasks._log(pid, f"AUTOPILOT: will try again in about {RETRY_WAIT_MIN} minutes "
+                        f"(attempt {n} of {MAX_ATTEMPTS} used).")
+        return
     try:
         import notifications
         notifications.notify_failed(pid, msg)
@@ -151,7 +197,7 @@ def _fail(pid: str, msg: str) -> None:
         pass
 
 
-def _ambient_fallback(pid: str) -> bool:
+def _ambient_fallback(pid: str, why: str = "") -> bool:
     """Loop degrade path: zero-AI ambient loop from the background still."""
     import generate_assets as ga
     project = state.get_project(pid) or {}
@@ -165,9 +211,15 @@ def _ambient_fallback(pid: str) -> bool:
     except Exception as exc:
         tasks._log(pid, f"Ambient fallback failed too: {exc}")
         return False
-    state.update_project(pid, files={"loop_a": str(out), "loop_a_model": "ambient"})
-    tasks._record_quality(pid, "ai_loop", False,
-                          "AI loop failed — degraded to zero-motion ambient loop")
+    state.update_project(
+        pid, files={"loop_a": str(out), "loop_a_model": "ambient"},
+        loop_checks={"a": {"ok": True, "reasons": [], "source": "ambient",
+                           "summary": "still-image loop, no camera to move"}},
+    )
+    tasks._record_quality(
+        pid, "ai_loop", False,
+        "The animated loop was replaced with a still-image loop"
+        + (f" ({why})" if why else ""))
     return True
 
 
@@ -187,6 +239,18 @@ def run_project(pid: str) -> bool:
             _current_run.update(pid=None, stage=None, started_at=None)
 
 
+def _plan_for(cfg: dict, project: dict) -> dict:
+    """What the owner planned for this video, if anything: title, thumbnail
+    text, scene and series. Kept on the channel's schedule by publish date
+    (so it can be written before the video's project exists) or on the
+    project itself, which wins."""
+    date  = project.get("scheduled_date") or ""
+    dated = ((cfg.get("planned") or {}).get(date) or {}) if date else {}
+    own   = project.get("plan") or {}
+    plan  = {**dated, **{k: v for k, v in own.items() if v}}
+    return {k: " ".join(str(v).split()) for k, v in plan.items() if v and str(v).strip()}
+
+
 def _run_project_inner(pid: str) -> bool:
     project = state.get_project(pid)
     if project is None:
@@ -204,6 +268,19 @@ def _run_project_inner(pid: str) -> bool:
     cid  = project.get("channel_id", "") or ""
     chan = ch.get_channel(cid) or {}
     cfg  = dict(chan.get("autopilot") or {})
+    plan = _plan_for(cfg, project)
+    if plan:
+        state.update_project(pid, plan=plan, series=plan.get("series") or project.get("series") or "")
+        tasks._log(pid, "AUTOPILOT: following the plan for this date: "
+                        + "; ".join(f"{k} = {v}" for k, v in plan.items()))
+
+    # Counted before the pre-flight so a video that can never start stops
+    # being retried once its tries are used up.
+    state.update_project(
+        pid,
+        autopilot_attempts=int(project.get("autopilot_attempts") or 0) + 1,
+        autopilot_last_try=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
 
     # Pre-flight: don't spend money on generation if the video can't be
     # uploaded at the end. This also protects the cadence scheduler.
@@ -213,22 +290,66 @@ def _run_project_inner(pid: str) -> bool:
                    "before autopilot runs (no credits were spent).")
         return False
 
+    # Pre-flight: a render needs free disk. Checked before anything is paid
+    # for, so a full drive costs nothing (it used to fail at the build step,
+    # after the images, loop and music were bought).
+    if not (state.get_project(pid) or {}).get("files", {}).get("final_video"):
+        import shutil
+        need = tasks.render_space_needed_gb(int(cfg.get("target_minutes") or 0),
+                                            int(cfg.get("song_count", 18) or 18))
+        try:
+            tasks.VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(tasks.VIDEOS_DIR).free / 1e9
+        except OSError:
+            free = None
+        if free is not None and free < need:
+            _fail(pid, f"not enough free disk to render ({free:.1f} GB free, about {need} GB needed). "
+                       f"Free up space on the drive; nothing was spent.")
+            return False
+
     state.update_project(pid, autopilot_state="running")
     tasks._log(pid, "AUTOPILOT: starting hands-free run.")
 
-    # ── Stage 1: candidate images (retry once) ──────────────────────────
+    # ── Stage 1: the scene image ────────────────────────────────────────
+    # Every generation returns four images and a video uses one, so the
+    # other three wait in the channel's Image Library. A new video takes the
+    # newest waiting image first and only generates when none is left
+    # (owner decision 2026-10-02). An image deleted from the library is gone.
     project = state.get_project(pid)
     if not project.get("candidate_images") or project.get("step", 1) < 2:
-        for attempt in (1, 2):
-            if _stage(pid, "images", tasks._run_step1, (pid,), 1) == "ok":
-                break
-            if attempt == 2:
-                _fail(pid, "image generation failed twice")
-                return False
-            tasks._log(pid, "AUTOPILOT: image generation failed — retrying once.")
-        _ledger_add(pid, "images", "4x FLUX Ultra candidates", IMAGES_COST)
+        import image_library as il
+        pooled = None
+        if not project.get("candidate_images") and cid:
+            try:
+                import channel_manager as cm
+                pooled = cm.take_pool_image(cid, cm.settings(chan)["min_brightness"],
+                                            log=lambda m: tasks._log(pid, m))
+            except Exception as exc:
+                tasks._log(pid, f"AUTOPILOT: could not read the Image Library ({exc}); generating instead.")
+        if pooled is not None:
+            left = len(il.available(cid, tasks.OUTPUT_DIR))
+            tasks._log(pid, f"AUTOPILOT: using {pooled.name} from the Image Library "
+                            f"({left} more waiting; nothing generated)."
+                            + (f" The plan's scene ({plan['scene']}) was not used: the pool comes first."
+                               if plan.get("scene") else ""))
+            state.update_project(pid, candidate_images=[str(pooled)],
+                                 prompt=project.get("prompt") or "from the Image Library")
+        else:
+            tasks._log(pid, "AUTOPILOT: the Image Library has no unused images; generating four.")
+            # The channel's own style prompt, as before 2026-10-10 (owner,
+            # 2026-11-21: restore the original look). A planned scene is not
+            # added: it once replaced the channel's ocean glass office with
+            # city and mountain desks.
+            for attempt in (1, 2):
+                if _stage(pid, "images", tasks._run_step1, (pid,), 1) == "ok":
+                    break
+                if attempt == 2:
+                    _fail(pid, "image generation failed twice")
+                    return False
+                tasks._log(pid, "AUTOPILOT: image generation failed — retrying once.")
+            _ledger_add(pid, "images", "4x FLUX Ultra candidates", IMAGES_COST)
 
-        # ── Auto-pick image #1 → 4K master + background ─────────────────
+        # ── 4K master + background from the chosen image ────────────────
         project = state.get_project(pid)
         candidates = project.get("candidate_images") or []
         if not candidates:
@@ -239,39 +360,99 @@ def _run_project_inner(pid: str) -> bool:
             return False
         _ledger_add(pid, "upscale", "Clarity 4K master", UPSCALE_COST)
 
-        # ── Auto-pick title (rotate through suggestions for variety) ────
+        # ── Thumbnail text: the phrase from this channel's own list that
+        #    suits this image, never one used on a recent video ───────────
+        import thumb_text
         project = state.get_project(pid)
-        suggestions = project.get("title_suggestions") or ["Deep Focus"]
-        n_existing = len([p for p in state.all_projects()
-                          if p.get("channel_id") == cid])
-        title = suggestions[n_existing % len(suggestions)]
-        if _stage(pid, "title", tasks._run_step1_set_title, (pid, title, "top"), 1) != "ok":
+        image = (project.get("files") or {}).get("raw_image") or candidates[0]
+        chosen = None
+        if plan.get("thumb_text"):
+            problem = thumb_text.why_not(plan["thumb_text"])
+            if problem:
+                tasks._log(pid, f"AUTOPILOT: the planned thumbnail text cannot be used ({problem}); "
+                                f"choosing from the channel's list instead.")
+            else:
+                try:
+                    position = thumb_text.best_position(image, plan["thumb_text"])
+                except Exception:
+                    position = "top"
+                try:
+                    thumb_text.set_phrase(cid, plan["thumb_text"], "approved", source="plan",
+                                          why="planned for this date")
+                except Exception:
+                    pass
+                chosen = {"text": plan["thumb_text"], "position": position, "source": "plan",
+                          "new": False, "why": "planned for this date", "cost_usd": 0.0}
+                tasks._log(pid, f"AUTOPILOT: thumbnail text follows the plan: {plan['thumb_text']} ({position}).")
+        if chosen is None:
+            chosen = thumb_text.pick(cid, image, skip_pid=pid, log=lambda m: tasks._log(pid, m))
+        title = chosen["text"]
+        if chosen.get("cost_usd"):
+            _ledger_add(pid, "thumb_text", "thumbnail text (writer)", chosen["cost_usd"])
+        state.update_project(pid, thumb_text={k: chosen[k] for k in ("source", "new", "why")})
+        if _stage(pid, "title", tasks._run_step1_set_title,
+                  (pid, title, chosen["position"]), 1) != "ok":
             _fail(pid, "thumbnail generation failed")
             return False
         state.update_project(pid, step=2)
 
-    # ── Stage 2: video loop (retry once, then ambient degrade) ──────────
+    # ── Manager: image check, before the loop is paid for ───────────────
+    import channel_manager as cm
     project = state.get_project(pid)
-    if not project.get("files", {}).get("loop"):
-        model = cfg.get("loop_model", "kling_v16")
+    if not (project.get("step", 1) >= 3 and project.get("files", {}).get("loop")) \
+            and not ((project.get("manager") or {}).get("image") or {}).get("ok"):
+        verdict = cm.image_gate(pid, log=lambda m: tasks._log(pid, m))
+        if not verdict["ok"]:
+            cm.hold(pid, "image", verdict)
+            return False
+
+    # ── Stage 2: video loop (measured; regenerate once, then hold) ──────
+    # Skipped once a loop is approved (step 3+), whether a person approved it
+    # or an earlier run of this stage did. A clip left over from a run that
+    # died before approving it is used only if its check passed.
+    project = state.get_project(pid)
+    if not (project.get("step", 1) >= 3 and project.get("files", {}).get("loop")):
+        model = cfg.get("loop_model") or tasks.DEFAULT_LOOP_MODEL
         import tiers
         owner = chan.get("owner", "")
         if owner and not tiers.model_allowed(owner, model):
             allowed = tiers.tier(owner)["loop_models"]
-            model = allowed[-1] if allowed else "kling_v16"
+            model = (tasks.DEFAULT_LOOP_MODEL if tasks.DEFAULT_LOOP_MODEL in allowed or not allowed
+                     else allowed[0])
             tasks._log(pid, f"AUTOPILOT: plan doesn't include the configured model — using {model}.")
-        ok = False
-        for attempt in (1, 2):
-            if _stage(pid, "loop", tasks._run_step2_slot, (pid, "a", model), 2) == "ok":
-                ok = True
-                _ledger_add(pid, "loop", model, LOOP_MODEL_COST.get(model, 0.5))
+
+        def _verdict() -> dict:
+            p = state.get_project(pid) or {}
+            if not p.get("files", {}).get("loop_a"):
+                return {}
+            return (p.get("loop_checks") or {}).get("a") or {}
+
+        existing = (state.get_project(pid) or {}).get("files", {}).get("loop_a")
+        if existing and Path(existing).exists() and not _verdict():
+            tasks._check_loop(pid, "a", Path(existing))   # made before checks existed
+        accepted = _verdict().get("ok") is True
+        why = ""
+        if accepted:
+            tasks._log(pid, "AUTOPILOT: the existing loop already passed its check, so it is used.")
+        for attempt in (() if accepted else (1, 2)):
+            if _stage(pid, "loop", tasks._run_step2_slot, (pid, "a", model), 2) != "ok":
+                why = "the video model did not return a clip"
+                tasks._log(pid, f"AUTOPILOT: loop attempt {attempt} failed.")
+                continue
+            # Paid for whether or not the clip is good enough to use.
+            _ledger_add(pid, "loop", f"{model} (attempt {attempt})",
+                        LOOP_MODEL_COST.get(model, 0.5))
+            check = _verdict()
+            if check.get("ok") is True:
+                accepted = True
                 break
-            tasks._log(pid, f"AUTOPILOT: loop attempt {attempt} failed.")
-        if not ok:
-            tasks._log(pid, "AUTOPILOT: degrading to ambient loop (zero AI).")
-            if not _ambient_fallback(pid):
-                _fail(pid, "loop generation and ambient fallback both failed")
-                return False
+            why = check.get("summary") or "the loop check did not pass"
+            tasks._log(pid, f"AUTOPILOT: loop attempt {attempt} rejected: {why}")
+        if not accepted:
+            # A still image is not a video (owner, 2026-10-30): no still-image
+            # fallback on an unattended run. The owner sees why and can release.
+            cm.hold(pid, "loop", {"issues": [f"No usable animated loop after two tries: {why}"]})
+            return False
         project = state.get_project(pid)
         chosen = project["files"].get("loop_a")
         state.update_project(pid, step=3, status="idle",
@@ -282,6 +463,20 @@ def _run_project_inner(pid: str) -> bool:
     # Skipped when the video is already built — new tracks can't get into a
     # finished render, they'd just be spend into the pool.
     fresh = int(cfg.get("fresh_tracks", 5) or 0)
+    owner = chan.get("owner", "")
+    if fresh > 0 and owner:
+        # The plan's per-video allowance wins over the channel setting; tracks
+        # the shortfall guard generates at render time count against it too.
+        import tiers
+        allowed = tiers.music_allowance(owner, pid)
+        if allowed is not None and allowed < fresh:
+            if allowed <= 0:
+                tasks._log(pid, f"AUTOPILOT: no fresh-track allowance left for this video "
+                                f"on the {tiers.tier(owner)['label']} plan — using library tracks.")
+            else:
+                tasks._log(pid, f"AUTOPILOT: plan allows {allowed} fresh track(s) for this "
+                                f"video (channel setting {fresh}).")
+            fresh = allowed
     project = state.get_project(pid)
     if (fresh > 0 and not project.get("autopilot_music_done")
             and not project.get("files", {}).get("final_video")):
@@ -291,24 +486,23 @@ def _run_project_inner(pid: str) -> bool:
             prompt = sg.build_music_prompt(state.get_project(pid).get("title") or "Deep Focus")
         except Exception:
             pass
+        # The generator writes the ledger entry itself, for the tracks actually saved.
         if _stage(pid, "music", tasks._run_step2b_stable_audio,
-                  (pid, prompt, fresh), "2b_stable_audio") == "ok":
-            _ledger_add(pid, "music", f"{fresh} fresh Stable Audio tracks",
-                        MUSIC_TRACK_COST * fresh)
-        else:
+                  (pid, prompt, fresh, owner), "2b_stable_audio") != "ok":
             tasks._record_quality(pid, "fresh_music", False,
-                                  "fresh music generation failed — using pool tracks only")
-            tasks._log(pid, "AUTOPILOT: continuing with pool music.")
+                                  "fresh music generation failed — using library tracks only")
+            tasks._log(pid, "AUTOPILOT: continuing with library music.")
         state.update_project(pid, autopilot_music_done=True, status="idle")
 
     # ── Stage 3: build the video ────────────────────────────────────────
     project = state.get_project(pid)
     if not project.get("files", {}).get("final_video"):
         song_count = int(cfg.get("song_count", 18) or 18)
+        target_min = int(cfg.get("target_minutes") or 0)      # 0 = the track count decides
         logo = chan.get("logo_filename", "")
         logo_path = str(ch.logos_dir(cid) / logo) if (cid and logo) else None
         state.update_project(pid, song_config={
-            "count": song_count, "crossfade_sec": 2.0,
+            "count": song_count, "target_minutes": target_min, "crossfade_sec": 2.0,
             "channel_name": chan.get("channel_name") or "Ultra Focus Zone",
             "overlay_style": chan.get("overlay_style", "default"),
             "logo_path": logo_path,
@@ -316,7 +510,9 @@ def _run_project_inner(pid: str) -> bool:
         if _stage(pid, "build", tasks._run_step3, (pid,), 3) != "ok":
             _fail(pid, "video build failed")
             return False
-        _ledger_add(pid, "build", f"{song_count}-track render", 0.0)
+        made = int(((state.get_project(pid) or {}).get("song_config") or {}).get("count") or song_count)
+        _ledger_add(pid, "build", f"{made}-track render"
+                    + (f" to a {target_min}-minute target" if target_min else ""), 0.0)
     state.update_project(pid, step=4, status="idle")
 
     # ── Stage 3b: vertical videos (channel autopilot setting; 0 = off) ──
@@ -338,6 +534,12 @@ def _run_project_inner(pid: str) -> bool:
     seo_cost = float(((state.get_project(pid) or {}).get("seo") or {}).get("cost_usd") or 0)
     if seo_cost:
         _ledger_add(pid, "seo", "research-driven SEO (Claude)", seo_cost)
+
+    # ── Manager: upload check. Nothing uploads without it ───────────────
+    verdict = cm.upload_gate(pid, log=lambda m: tasks._log(pid, m))
+    if not verdict["ok"]:
+        cm.hold(pid, "upload", verdict)
+        return False
 
     # ── Publish time: use the shell's slot, else the next sensible one ──
     # Free/no-publish plans: build the video but stop before upload.
@@ -381,45 +583,112 @@ def _run_project_inner(pid: str) -> bool:
 
 
 def _slot_for_project(project: dict, cfg: dict) -> str:
-    """Publish instant for a shell: its scheduled_date at the cadence hour."""
-    hour = int(cfg.get("publish_hour_utc", 14) or 14)
-    ds = project.get("scheduled_date")
-    if ds:
-        try:
-            d = datetime.strptime(ds, "%Y-%m-%d").replace(
-                hour=hour, minute=0, second=0, tzinfo=timezone.utc)
-            if d > datetime.now(timezone.utc):
-                return d.isoformat().replace("+00:00", "Z")
-        except ValueError:
-            pass
+    """Publish instant for a shell: its scheduled_date at the schedule's time."""
+    slot = slot_utc(project.get("scheduled_date") or "", cfg)
+    if slot is not None and slot > datetime.now(timezone.utc):
+        return slot.isoformat().replace("+00:00", "Z")
     return tasks.suggest_next_slot()
 
 
 # ---------------------------------------------------------------------------
-# Cadence scheduler
+# Publishing schedule
+#
+# A channel's schedule is "these weekdays, at this time of day, in this time
+# zone" (channel["autopilot"]: days, publish_time "HH:MM", timezone as an
+# IANA name). Weekdays and scheduled_date are calendar days in that time
+# zone, and the clock time is converted per date, so a 6:00 AM slot stays at
+# 6:00 AM across daylight-saving changes. Channels saved before the time
+# zone existed carry only publish_hour_utc and are read as UTC days.
 # ---------------------------------------------------------------------------
 
 _DAY_INDEX = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 _scheduler_thread: threading.Thread | None = None
+_wake = threading.Event()
 
 
-def _upcoming_slots(cfg: dict, horizon_days: int = 8) -> list:
-    """Next publish dates (YYYY-MM-DD) implied by the channel's cadence."""
+def _zone(cfg: dict):
+    name = (cfg or {}).get("timezone") or ""
+    if name and (cfg or {}).get("publish_time"):
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            return None
+    return None
+
+
+def valid_timezone(name: str) -> bool:
+    try:
+        ZoneInfo(name)
+        return True
+    except Exception:
+        return False
+
+
+def parse_time(text: str):
+    """'HH:MM' (24-hour) -> (hour, minute), or None."""
+    try:
+        hh, mm = str(text).strip().split(":")[:2]
+        hh, mm = int(hh), int(mm)
+    except (ValueError, AttributeError):
+        return None
+    return (hh, mm) if 0 <= hh <= 23 and 0 <= mm <= 59 else None
+
+
+def slot_utc(date_str: str, cfg: dict):
+    """The instant a video scheduled for this calendar day goes live, in UTC.
+    None when the date is unreadable."""
+    try:
+        d = date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return None
+    tz, hm = _zone(cfg), parse_time((cfg or {}).get("publish_time", ""))
+    if tz is not None and hm is not None:
+        local = datetime(d.year, d.month, d.day, hm[0], hm[1], tzinfo=tz)
+        return local.astimezone(timezone.utc)
+    hour = int((cfg or {}).get("publish_hour_utc", 14) or 14)
+    return datetime(d.year, d.month, d.day, hour, tzinfo=timezone.utc)
+
+
+def _today(cfg: dict, now: datetime | None = None) -> date:
+    now = now or datetime.now(timezone.utc)
+    tz = _zone(cfg)
+    return now.astimezone(tz).date() if tz is not None else now.date()
+
+
+def _upcoming_slots(cfg: dict, horizon_days: int = 8, now: datetime | None = None) -> list:
+    """Next publish dates (YYYY-MM-DD) on the channel's schedule. Today counts
+    only while there is still time to finish a video before its slot."""
     days = [d for d in (cfg.get("days") or []) if d in _DAY_INDEX]
     if not days:
-        days = ["mon", "wed", "fri"]
+        return []
     wanted = {_DAY_INDEX[d] for d in days}
+    now = now or datetime.now(timezone.utc)
+    today = _today(cfg, now)
     out = []
-    today = datetime.now(timezone.utc).date()
-    for i in range(1, horizon_days + 1):
+    for i in range(0, horizon_days + 1):
         d = today + timedelta(days=i)
-        if d.weekday() in wanted:
+        if d.weekday() not in wanted:
+            continue
+        slot = slot_utc(d.isoformat(), cfg)
+        if slot is not None and slot > now + timedelta(hours=MIN_FINISH_HOURS):
             out.append(d.isoformat())
     return out
 
 
+def upcoming(cfg: dict, count: int = 6, now: datetime | None = None) -> list:
+    """The next publish instants as UTC ISO strings, for display."""
+    out = []
+    for ds in _upcoming_slots(cfg, horizon_days=28, now=now)[:count]:
+        out.append(slot_utc(ds, cfg).isoformat().replace("+00:00", "Z"))
+    return out
+
+
 def _ensure_shells(cid: str, chan: dict, cfg: dict) -> None:
-    """Create scheduled project shells so the cadence always has work queued."""
+    """Create scheduled project shells so the schedule always has work queued.
+    A shell is a video against the account's monthly plan, so none is made
+    once the plan is used up."""
+    import tiers
+    owner = chan.get("owner", "")
     existing_dates = {
         p.get("scheduled_date")
         for p in state.all_projects()
@@ -428,6 +697,8 @@ def _ensure_shells(cid: str, chan: dict, cfg: dict) -> None:
     for ds in _upcoming_slots(cfg):
         if ds in existing_dates:
             continue
+        if owner and not tiers.can_create_video(owner)[0]:
+            break
         project = state.create_project()
         state.update_project(
             project["id"],
@@ -439,53 +710,134 @@ def _ensure_shells(cid: str, chan: dict, cfg: dict) -> None:
         )
 
 
-def _due_projects(cid: str, cfg: dict) -> list:
-    """Shells whose publish slot is within lead_hours and not yet produced."""
+def _retry_due(project: dict, now: datetime) -> bool:
+    """A failed or interrupted video may run again: tries left, and (after a
+    failure) the wait since the last try is over."""
+    if int(project.get("autopilot_attempts") or 0) >= MAX_ATTEMPTS:
+        return False
+    if project.get("autopilot_state") == "interrupted":
+        return True
+    try:
+        last = datetime.fromisoformat(project.get("autopilot_last_try") or "")
+    except ValueError:
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return now - last >= timedelta(minutes=RETRY_WAIT_MIN)
+
+
+def _due_projects(cid: str, cfg: dict, now: datetime | None = None) -> list:
+    """Videos to produce now: publish slot within lead_hours, still far
+    enough ahead to finish, and not yet produced. Failed and interrupted
+    ones come back while they have tries left."""
     lead = float(cfg.get("lead_hours", 36) or 36)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     due = []
     for p in state.all_projects():
         if p.get("channel_id") != cid:
             continue
-        if p.get("autopilot_state") in ("running", "done", "failed"):
+        st = p.get("autopilot_state")
+        if st in ("running", "done", "missed", "held"):    # held waits for the owner
             continue
         if (p.get("youtube") or {}).get("upload_status") == "done":
             continue
-        ds = p.get("scheduled_date")
-        if not ds:
+        slot = slot_utc(p.get("scheduled_date") or "", cfg)
+        if slot is None:
             continue
-        try:
-            slot = datetime.strptime(ds, "%Y-%m-%d").replace(
-                hour=int(cfg.get("publish_hour_utc", 14)), tzinfo=timezone.utc)
-        except ValueError:
+        if st in ("failed", "interrupted") and not _retry_due(p, now):
             continue
-        if now <= slot <= now + timedelta(hours=lead):
+        if now + timedelta(hours=MIN_FINISH_HOURS) < slot <= now + timedelta(hours=lead):
             due.append((slot, p["id"]))
     due.sort()
     return [pid for _, pid in due]
 
 
+def _mark_missed(cid: str, cfg: dict, now: datetime | None = None) -> list:
+    """Scheduled videos whose slot can no longer be met are closed out as
+    missed and the owner is told, so a slot never passes in silence. Only
+    touches videos autopilot owns (queued, failed or interrupted)."""
+    now = now or datetime.now(timezone.utc)
+    missed = []
+    for p in state.all_projects():
+        if p.get("channel_id") != cid:
+            continue
+        if p.get("autopilot_state") not in ("queued", "failed", "interrupted"):
+            continue
+        slot = slot_utc(p.get("scheduled_date") or "", cfg)
+        if slot is None or now + timedelta(hours=MIN_FINISH_HOURS) < slot:
+            continue
+        started = int(p.get("autopilot_attempts") or 0) > 0
+        state.update_project(p["id"], autopilot_state="missed")
+        tasks._log(p["id"], "AUTOPILOT: this video's publish time can no longer be met. Skipped.")
+        missed.append(p["id"])
+        if started:   # an untouched shell is just an empty placeholder
+            try:
+                import notifications
+                reason = ((p.get("task") or {}).get("error")
+                          or "The video was not finished before its publish time.")
+                notifications.notify_failed(p["id"], reason)
+            except Exception:
+                pass
+    return missed
+
+
+def recover_interrupted() -> list:
+    """After a restart: runs that were in flight are marked interrupted so the
+    scheduler resumes them (completed stages are skipped, nothing is paid
+    for twice). Called once at scheduler start, before any run begins."""
+    resumed = []
+    for p in state.all_projects():
+        if p.get("autopilot_state") == "running":
+            state.update_project(p["id"], autopilot_state="interrupted")
+            tasks._log(p["id"], "AUTOPILOT: the run was cut off by a restart and will resume.")
+            resumed.append(p["id"])
+    return resumed
+
+
+def run_due_once() -> None:
+    """One scheduler pass over every channel with its schedule turned on."""
+    for chan in ch.all_channels():
+        cfg = chan.get("autopilot") or {}
+        if not cfg.get("enabled"):
+            continue
+        cid = chan["id"]
+        _ensure_shells(cid, chan, cfg)
+        _mark_missed(cid, cfg)
+        for pid in _due_projects(cid, cfg):
+            try:
+                run_project(pid)   # serialized by _runner_lock
+            except Exception as exc:   # a crash fails the video where the owner sees it, never a silent "queued"
+                _fail(pid, f"unexpected error: {exc}")
+
+
 def _scheduler_loop(poll_seconds: int = 600) -> None:
     while True:
         try:
-            for chan in ch.all_channels():
-                cfg = chan.get("autopilot") or {}
-                if not cfg.get("enabled"):
-                    continue
-                cid = chan["id"]
-                _ensure_shells(cid, chan, cfg)
-                for pid in _due_projects(cid, cfg):
-                    run_project(pid)   # serialized by _runner_lock
+            run_due_once()
         except Exception as exc:
             print(f"[autopilot scheduler] error: {exc}")
-        time.sleep(poll_seconds)
+        _wake.wait(poll_seconds)   # a saved schedule wakes the loop early
+        _wake.clear()
+
+
+def scheduler_running() -> bool:
+    return _scheduler_thread is not None and _scheduler_thread.is_alive()
+
+
+def wake() -> None:
+    """Ask the scheduler to look again now (called when a schedule is saved)."""
+    _wake.set()
 
 
 def start_scheduler() -> None:
     """Idempotent background scheduler start (called from app boot)."""
     global _scheduler_thread
-    if _scheduler_thread is not None and _scheduler_thread.is_alive():
+    if scheduler_running():
         return
+    try:
+        recover_interrupted()
+    except Exception as exc:
+        print(f"[autopilot scheduler] recovery error: {exc}")
     _scheduler_thread = threading.Thread(
         target=_scheduler_loop, daemon=True, name="autopilot-scheduler")
     _scheduler_thread.start()

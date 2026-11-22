@@ -23,6 +23,7 @@ import envload
 envload.load_env()   # .env / .env.local → os.environ (before config readers run)
 
 import billing
+import branding
 import channel_profile
 import channels as ch
 import state
@@ -166,7 +167,43 @@ def _migrate_media():
 
 _migrate_ownership()
 _migrate_media()
+
+
+def _migrate_thumb_text():
+    """One-time per channel: a channel that already has videos starts its own
+    thumbnail phrase list from the words on those videos (thumb_text). New
+    channels start empty and learn theirs."""
+    import thumb_text
+    for c in ch.all_channels():
+        try:
+            thumb_text.seed_existing(c["id"])
+        except Exception as exc:
+            print(f"[thumb_text] could not seed {c.get('id')}: {exc}")
+
+
+_migrate_thumb_text()
+
+
+def _migrate_image_pool():
+    """One-time catch-up per channel: candidate images that earlier videos
+    left behind join the channel's Image Library pool, and each video's
+    chosen image is marked used (image_library.import_leftovers)."""
+    import image_library as il
+    projects = state.all_projects()
+    for c in ch.all_channels():
+        try:
+            r = il.import_leftovers(c["id"], projects, tasks.OUTPUT_DIR)
+            if r["added"] or r["marked_used"]:
+                print(f"[image pool] {c['id']}: {r['added']} images added, {r['marked_used']} marked used")
+        except Exception as exc:
+            print(f"[image pool] could not import for {c.get('id')}: {exc}")
+
+
+_migrate_image_pool()
 auth.migrate_plans()   # stamp the pre-billing operator account as 'owner'
+
+import music_library
+music_library.scan_all()   # index each channel's tracks; clear a seeding run a restart cut off
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +274,9 @@ def inject_channel_context():
         g.research_unseen = rs.get_unseen_outlier_count(cid) if cid else 0
     except Exception:
         g.research_unseen = 0
-    g.is_operator = _is_operator()
+    g.sees_vendors = branding.sees_vendors(user)
+    # The Suno tool needs this machine's Chrome; it is the operator's alone.
+    g.is_operator = _is_operator() and g.sees_vendors
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +466,35 @@ def onboarding():
     )
 
 
+def _maybe_seed_music(cid: str, profile: dict, user: str) -> bool:
+    """Kick off the channel's starter soundtrack: enough tracks for one
+    full-length video, generated in the background in the channel's music
+    style, once per channel (the starter allowance) on plans that include it.
+    By the time the first images and loop are done, the music is there."""
+    if not (cid and user and tiers.starter_soundtrack(user)):
+        return False
+    need = min(music_library.starter_target() - music_library.count(cid),
+               music_library.starter_remaining(cid))
+    if need <= 0 or tasks.music_seed_running(cid):
+        return False
+    prompt = (profile or {}).get("music_style") or "ambient, deep, slow, instrumental"
+    return tasks.start_music_seed(cid, prompt, need, triggered_by=user)
+
+
+def _maybe_learn_thumb_text(cid: str) -> bool:
+    """After setup is saved: if this channel has never had its thumbnail
+    phrases learned, learn them now in the background (from the setup answers
+    and the reference channels). One paid writer call per channel, so it is
+    skipped under test."""
+    import thumb_text
+    if app.config.get("TESTING"):
+        return False
+    data = thumb_text.bank(cid)
+    if data.get("learned_at") or thumb_text.is_learning(cid):
+        return False
+    return thumb_text.start_learning(cid)
+
+
 @app.route("/onboarding/save", methods=["POST"])
 @auth.login_required
 def onboarding_save():
@@ -443,10 +511,18 @@ def onboarding_save():
     profile["scene_notes"]   = request.form.get("scene_notes", "").strip()
     profile["vibe_tags"]     = request.form.getlist("vibe_tags")
     profile["music_style"]   = request.form.get("music_style", "").strip() or profile.get("music_style", "")
+    profile["title_lead"]    = " ".join(request.form.get("title_lead", "").split())[:200]
+    profile["title_no_year"] = request.form.get("title_no_year") == "1"
+    profile["title_pattern"] = " ".join(request.form.get("title_pattern", "").split())[:120]
     profile["overlay_style"] = request.form.get("overlay_style", "default")
     profile["completed"]     = True
 
+    # The phrase list is edited through its own routes while this form is
+    # open; take the saved copy so this save cannot overwrite those edits.
+    profile["thumb_text"] = (ch.get_channel(cid) or {}).get("thumb_text") or profile.get("thumb_text") or {}
     ch.save_channel(cid, profile)
+    _maybe_seed_music(cid, profile, session.get("user", ""))
+    _maybe_learn_thumb_text(cid)
     return redirect(url_for("index"))
 
 
@@ -835,8 +911,91 @@ def index():
         "published": stats["published"],
     }
 
+    # ── Cinema home: one hero (what needs you, else what goes live next),
+    # the next few scheduled videos, and the latest uploads. ──────────────
+    def _short_reason(p):
+        man = p.get("manager") or {}
+        gate = man.get("upload") if (man.get("upload") or {}).get("ok") is False else man.get("image")
+        issues = (gate or {}).get("issues") or []
+        if not issues:
+            return "The channel manager stopped this one before upload."
+        first = str(issues[0]).strip()
+        for cut in (". ", ": ", " ("):
+            if cut in first:
+                first = first.split(cut, 1)[0]
+        first = first.rstrip(".")
+        if len(first) > 84:
+            first = first[:84].rsplit(" ", 1)[0].rstrip(",;") + "…"
+        return first
+
+    def _day_label(sd):
+        try:
+            return date.fromisoformat(sd).strftime("%a, %b %-d")
+        except (TypeError, ValueError):
+            return sd or ""
+
+    def _thumb(p):
+        f = p.get("files") or {}
+        return _basename(f.get("thumbnail") or f.get("raw_image"))
+
+    def _tile_state(p):
+        yt = p.get("youtube") or {}
+        if p.get("autopilot_state") == "held":
+            return ("hold", "On hold")
+        if yt.get("upload_status") == "done":
+            return ("live", "Uploaded")
+        if p.get("status") == "running":
+            return ("running", "Making")
+        if p.get("status") == "error":
+            return ("error", "Needs a look")
+        return ("queued", "Queued")
+
+    upcoming_p = sorted(
+        [p for p in all_proj if p.get("scheduled_date") and p["scheduled_date"] >= today.isoformat()
+         and (p.get("youtube") or {}).get("upload_status") != "done"],
+        key=lambda p: p["scheduled_date"])
+    # A hold whose date already passed is a missed slot, not today's job.
+    held_p = [p for p in all_proj if p.get("autopilot_state") == "held"
+              and (p.get("scheduled_date") or "9999") >= today.isoformat()]
+    hero_p = (sorted(held_p, key=lambda p: p.get("scheduled_date") or "9999")[0] if held_p
+              else (upcoming_p[0] if upcoming_p else None))
+    hero = None
+    if hero_p:
+        kind, label = _tile_state(hero_p)
+        hero = {
+            "id": hero_p["id"],
+            "title": ((hero_p.get("seo") or {}).get("title") or (hero_p.get("plan") or {}).get("title")
+                      or hero_p.get("title") or "Untitled"),
+            "day": _day_label(hero_p.get("scheduled_date")),
+            # the clean picture, not the thumbnail: its baked-in title would sit under the card
+            "thumb": _basename((hero_p.get("files") or {}).get("raw_image")) or _thumb(hero_p),
+            "held": kind == "hold",
+            "state": label,
+            "reason": _short_reason(hero_p) if kind == "hold" else "",
+        }
+    coming_up = []
+    for p in upcoming_p:
+        if hero and p["id"] == hero["id"]:
+            continue
+        kind, label = _tile_state(p)
+        coming_up.append({"id": p["id"], "title": p.get("title") or "", "day": _day_label(p["scheduled_date"]),
+                          "thumb": _thumb(p), "kind": kind, "label": label})
+        if len(coming_up) == 3:
+            break
+    uploaded = sorted(
+        [p for p in all_proj if (p.get("youtube") or {}).get("upload_status") == "done"],
+        key=lambda p: ((p.get("youtube") or {}).get("scheduled_publish_at") or p.get("scheduled_date")
+                       or p.get("updated_at") or ""), reverse=True)[:3]
+    recent_uploads = [{
+        "id": p["id"],
+        "title": ((p.get("seo") or {}).get("title") or p.get("title") or "Untitled"),
+        "day": _day_label(p.get("scheduled_date")) if p.get("scheduled_date") else "",
+        "thumb": _thumb(p),
+    } for p in uploaded]
+
     return render_template(
         "index.html",
+        schedule=_schedule_summary(profile),
         year=year, month=month,
         month_name=month_name,
         cal_weeks=cal_weeks,
@@ -853,6 +1012,9 @@ def index():
         this_week=this_week,
         recent_projects=recent_projects,
         usage=usage,
+        hero=hero,
+        coming_up=coming_up,
+        recent_uploads=recent_uploads,
     )
 
 
@@ -931,7 +1093,7 @@ def my_videos():
             "scheduled_date": p.get("scheduled_date"),
             "publish_at": yt.get("scheduled_publish_at"),
             "video_id": yt.get("video_id"),
-            "cost": p.get("ledger_total"),
+            "cost": p.get("ledger_total") if g.get("sees_vendors") else None,   # our cost: operator only
             "updated_at": p.get("updated_at", ""),
         })
     # Working/error first, then live, scheduled, private, drafts; newest within each.
@@ -1032,7 +1194,7 @@ def _default_loop_model(project: dict) -> str:
     for m in prefs:
         if m in tasks.LOOP_MODELS and m in allowed:
             return m
-    return allowed[-1] if allowed else tasks.DEFAULT_LOOP_MODEL
+    return allowed[0] if allowed else tasks.DEFAULT_LOOP_MODEL
 
 
 @app.route("/project/<pid>")
@@ -1041,8 +1203,8 @@ def project_detail(pid):
     project = state.get_project(pid)
     if project is None:
         abort(404)
-    mdir = ch.music_dir(project.get("channel_id", "")) if project.get("channel_id") else MUSIC_DIR
-    song_total = len([p for p in mdir.glob("*.mp3") if not p.name.startswith("._")])
+    # The project's own channel library only; a channel-less project has no music.
+    song_total = music_library.count(project.get("channel_id", "") or "")
     tt_candidates = []
     if project.get("step", 0) >= 3 and (project.get("song_config") or {}).get("songs"):
         import tiktok_cuts as tc
@@ -1050,9 +1212,17 @@ def project_detail(pid):
             tt_candidates = tc.candidate_songs(pid)
         except Exception:
             tt_candidates = []
-    return render_template("project.html", project=project, song_total=song_total,
-                           default_loop_model=_default_loop_model(project),
-                           tt_candidates=tt_candidates)
+    _user = session.get("user", "")
+    _cid  = project.get("channel_id", "") or ""
+    music = {
+        "allowance": tiers.music_allowance(_user, pid),   # None = unlimited
+        "cap":       tiers.music_cap(_user),
+        "seeding":   music_library.seeding(_cid) if _cid else music_library._default()["seeding"],
+    }
+    return render_template("project.html", project=branding.project_view(project, _user),
+                           song_total=song_total,
+                           default_loop_model=branding.loop_value(_default_loop_model(project), _user),
+                           tt_candidates=tt_candidates, music=music)
 
 
 # ---------------------------------------------------------------------------
@@ -1216,7 +1386,7 @@ def _start_loop_slot(pid: str, slot: str):
         return jsonify(ok=False, error="Project not found"), 404
     if tasks.is_running(pid):
         return jsonify(ok=False, error="Task already running")
-    model = request.form.get("model") or tasks.DEFAULT_LOOP_MODEL
+    model = branding.resolve_loop(request.form.get("model") or tasks.DEFAULT_LOOP_MODEL)
     err = _loop_model_error(model)
     if err:
         return err
@@ -1351,13 +1521,18 @@ def step2b_start(pid):
     count          = max(1, min(30, int(request.form.get("track_count", 18) or 18)))
     provider       = request.form.get("provider", "stable_audio")
 
-    if provider == "suno" and _is_operator():
+    user = session.get("user", "")
+    if provider == "suno" and _is_operator() and branding.sees_vendors(user):
         tasks.start_step2b(pid, prompt)
-    else:
-        # Default for all subscribers (and operator fallback)
-        tasks.start_step2b_stable_audio(pid, prompt, count)
+        return jsonify(ok=True, provider="suno")
 
-    return jsonify(ok=True, provider=provider if (provider == "suno" and _is_operator()) else "stable_audio")
+    # Default for all subscribers (and operator fallback). Every track costs
+    # money, so the plan's per-video allowance gates and clamps the request.
+    ok, why, count = tiers.can_generate_music(user, pid, count)
+    if not ok:
+        return jsonify(ok=False, error=why)
+    tasks.start_step2b_stable_audio(pid, prompt, count, triggered_by=user)
+    return jsonify(ok=True, provider="stable_audio", count=count)
 
 
 # ── Step 3 ──────────────────────────────────────────────────────────────────
@@ -1681,16 +1856,275 @@ def autopilot_run(pid):
     return jsonify(ok=True)
 
 
+@app.route("/project/<pid>/manager/release", methods=["POST"])
+@auth.login_required
+def manager_release(pid):
+    """The owner looked at a held video and says go: the run continues."""
+    import channel_manager as cm
+    project = state.get_project(pid)
+    if project is None:
+        return jsonify(ok=False, error="Project not found"), 404
+    if not ch.user_owns_channel(project.get("channel_id", ""), session.get("user", "")) and not _is_operator():
+        return jsonify(ok=False, error="Not your project"), 403
+    if not cm.release(pid):
+        return jsonify(ok=False, error="This video is not on hold.")
+    if not autopilot.start_run_async(pid):
+        return jsonify(ok=False, error="Released. Autopilot is busy with another video; it will pick this one up next.")
+    return jsonify(ok=True)
+
+
 @app.route("/api/autopilot/status")
 @auth.login_required
 def autopilot_status():
     return jsonify(ok=True, **autopilot.current_run())
 
 
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+THUMB_TEXT_MIN = 6        # approved phrases a "my list only" channel needs before it can run on a schedule
+THUMB_TEXT_RELEARN_H = 24 # a customer may ask for new suggestions this often (each run is a paid call)
+
+
+def _thumb_text_view(cid: str) -> dict:
+    """This channel's thumbnail phrase list, shaped for the Channel Setup page."""
+    import thumb_text
+    user = session.get("user", "")
+    data = thumb_text.bank(cid)
+    recent = {t.lower() for t in thumb_text.recent(cid)}
+    cfg = (ch.get_channel(cid) or {}).get("autopilot") or {}
+    order = thumb_text.ordered(cid)
+    by_text = {p["text"]: p for p in data["phrases"]}
+    return {
+        "mode":      thumb_text.mode(cid),
+        "style":     data.get("style", ""),
+        "learned":   bool(data.get("learned_at")),
+        "learning":  thumb_text.is_learning(cid),
+        "error":     branding.text_for(user, (data.get("learning") or {}).get("error")),
+        "approved":  [{"text": t, "recent": t.lower() in recent, "source": by_text[t].get("source", "")} for t in order],
+        "suggested": [{"text": p["text"], "why": p.get("why", "")} for p in data["phrases"] if p.get("status") == "suggested"],
+        "per_week":  len(cfg.get("days") or []),
+        "min_for_schedule": THUMB_TEXT_MIN,
+    }
+
+
+@app.route("/api/channel/<cid>/thumb-text")
+@auth.login_required
+def thumb_text_get(cid):
+    if ch.get_channel(cid) is None:
+        return jsonify(ok=False, error="Channel not found"), 404
+    return jsonify(ok=True, **_thumb_text_view(cid))
+
+
+@app.route("/api/channel/<cid>/thumb-text/phrase", methods=["POST"])
+@auth.login_required
+def thumb_text_phrase(cid):
+    """Add a phrase, keep or reject a suggestion, or remove a phrase."""
+    import thumb_text
+    if ch.get_channel(cid) is None:
+        return jsonify(ok=False, error="Channel not found"), 404
+    status = {"add": "approved", "keep": "approved", "reject": "rejected",
+              "remove": "rejected"}.get(request.form.get("action", ""))
+    if status is None:
+        return jsonify(ok=False, error="Unknown action."), 400
+    try:
+        thumb_text.set_phrase(cid, request.form.get("text", ""), status)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc))
+    return jsonify(ok=True, **_thumb_text_view(cid))
+
+
+@app.route("/api/channel/<cid>/thumb-text/mode", methods=["POST"])
+@auth.login_required
+def thumb_text_mode(cid):
+    import thumb_text
+    if ch.get_channel(cid) is None:
+        return jsonify(ok=False, error="Channel not found"), 404
+    try:
+        thumb_text.set_mode(cid, request.form.get("mode", ""))
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    return jsonify(ok=True, **_thumb_text_view(cid))
+
+
+@app.route("/api/channel/<cid>/thumb-text/learn", methods=["POST"])
+@auth.login_required
+def thumb_text_learn(cid):
+    """Study the channel's setup and its reference channels for new phrases."""
+    import thumb_text
+    from datetime import datetime as _dt
+    if ch.get_channel(cid) is None:
+        return jsonify(ok=False, error="Channel not found"), 404
+    if not ch.is_complete(cid):
+        return jsonify(ok=False, error="Save your channel setup first, so there is something to learn from.")
+    learned_at = thumb_text.bank(cid).get("learned_at")
+    if learned_at and not branding.sees_vendors(session.get("user", "")):
+        try:
+            hours = (_dt.now() - _dt.fromisoformat(learned_at)).total_seconds() / 3600
+        except ValueError:
+            hours = THUMB_TEXT_RELEARN_H
+        if hours < THUMB_TEXT_RELEARN_H:
+            return jsonify(ok=False, error="New suggestions were found less than a day ago. "
+                                           "Try again tomorrow, or add your own phrases now.")
+    if not thumb_text.start_learning(cid):
+        return jsonify(ok=False, error="Already looking for new phrases.")
+    return jsonify(ok=True, **_thumb_text_view(cid))
+
+
+def notifications_ready() -> bool:
+    """True when review and failure emails can actually be sent."""
+    import notifications
+    return notifications.is_configured()
+
+
+@app.context_processor
+def _loop_model_context():
+    """Loop model choices and display names for the signed-in user: neutral
+    names and aliases for customers, real names for the operator."""
+    user = session.get("user", "")
+    if not user:
+        return {}
+    return {"loop_model_options": branding.loop_options(user),
+            "loop_model_names":   branding.loop_names(user)}
+
+
+def _schedule_summary(channel: dict | None) -> dict:
+    """The saved weekly schedule in words, for the Home page card."""
+    cfg = _schedule_cfg(channel)
+    names = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
+    days = [d for d in _WEEKDAYS if d in (cfg.get("days") or [])]
+    hm = autopilot.parse_time(cfg.get("publish_time", ""))
+    time_label = f"{(hm[0] % 12) or 12}:{hm[1]:02d} {'AM' if hm[0] < 12 else 'PM'}" if hm else ""
+    nxt = autopilot.upcoming(cfg, count=1) if (cfg.get("enabled") and cfg.get("publish_time")) else []
+    return {
+        "enabled": bool(cfg.get("enabled")),
+        "count":   len(days),
+        "days":    ", ".join(names[d] for d in days),
+        "time":    time_label,
+        "zone":    (cfg.get("timezone") or "UTC").replace("_", " "),
+        "zone_id": cfg.get("timezone") or "UTC",
+        "next":    nxt[0] if nxt else "",
+    }
+
+
+def _schedule_cfg(channel: dict | None) -> dict:
+    """A channel's schedule settings with defaults filled in."""
+    return dict(ch._channel_default()["autopilot"], **((channel or {}).get("autopilot") or {}))
+
+
+def _schedule_queue(cid: str, cfg: dict) -> list:
+    """Scheduled videos autopilot owns on this channel, soonest first."""
+    rows = []
+    for p in state.projects_for_channel(cid):
+        st = p.get("autopilot_state")
+        if not st or not p.get("scheduled_date"):
+            continue
+        yt   = p.get("youtube") or {}
+        slot = yt.get("scheduled_publish_at")
+        if not slot:
+            when = autopilot.slot_utc(p["scheduled_date"], cfg)
+            slot = when.isoformat().replace("+00:00", "Z") if when else ""
+        planned = ((cfg.get("planned") or {}).get(p.get("scheduled_date") or "") or {})
+        rows.append({
+            "id":       p["id"],
+            "title":    ((p.get("seo") or {}).get("title") or (p.get("plan") or {}).get("title")
+                         or planned.get("title") or p.get("title") or ""),
+            "planned":  bool(planned or p.get("plan")),
+            "state":    "scheduled" if yt.get("upload_status") == "done" else st,
+            "slot":     slot,
+            "warnings": len((p.get("quality") or {}).get("warnings") or []),
+            "error":    (p.get("task") or {}).get("error") or "",
+        })
+    rows.sort(key=lambda r: r["slot"] or "", reverse=True)
+    return rows[:12]
+
+
+@app.route("/schedule")
+@auth.login_required
+def schedule_page():
+    """Autopilot schedule: which days, what time, and how each video is made."""
+    cid, channel = _require_channel()
+    if not cid:
+        return redirect(url_for("onboarding"))
+    import generate_assets as ga
+    import youtube_upload as yu
+    user    = session.get("user", "")
+    cfg     = _schedule_cfg(channel)
+    allowed = tiers.tier(user)["loop_models"]
+    if cfg.get("loop_model") not in allowed:
+        cfg["loop_model"] = (tasks.DEFAULT_LOOP_MODEL if tasks.DEFAULT_LOOP_MODEL in allowed
+                             else (allowed[0] if allowed else tasks.DEFAULT_LOOP_MODEL))
+    show_costs = branding.sees_vendors(user)
+    models = [{"id": branding.loop_value(m, user), "label": branding.loop_label(m, user),
+               "cost": autopilot.LOOP_MODEL_COST.get(m, 0.5) if show_costs else 0,
+               "selected": m == cfg.get("loop_model")}
+              for m in ga.AI_VIDEO_MODELS if m in allowed]
+    return render_template(
+        "schedule.html",
+        cid=cid, cfg=cfg, models=models, weekdays=_WEEKDAYS,
+        setup_done=ch.is_complete(cid),
+        youtube_connected=yu.is_connected(cid),
+        quota=tiers.quota_status(user),
+        fresh_cap=tiers.tier(user)["fresh_tracks"],
+        upcoming=autopilot.upcoming(cfg) if cfg.get("publish_time") else [],
+        queue=_schedule_queue(cid, cfg),
+        planned=[{"date": d, **(v or {})}
+                 for d, v in sorted(((channel.get("autopilot") or {}).get("planned") or {}).items())],
+        scheduler_on=autopilot.scheduler_running(),
+        show_costs=show_costs,
+        base_cost=round(autopilot.IMAGES_COST + autopilot.UPSCALE_COST, 2) if show_costs else 0,
+        track_cost=autopilot.MUSIC_TRACK_COST if show_costs else 0,
+        email_ready=notifications_ready(),
+        is_local=request.host.split(":")[0] in ("localhost", "127.0.0.1"),
+    )
+
+
+@app.route("/api/channel/<cid>/plan", methods=["POST"])
+@auth.login_required
+def channel_plan(cid):
+    """Plan a publish date ahead of time: its title, thumbnail text, scene
+    and series. The video made for that date follows the plan; blank fields
+    are chosen as usual. clear=1 removes the date's plan."""
+    import datetime as _dt
+    chan = ch.get_channel(cid)
+    if chan is None:
+        return jsonify(ok=False, error="Channel not found"), 404
+    if not ch.user_owns_channel(cid, session.get("user", "")) and not _is_operator():
+        return jsonify(ok=False, error="Not your channel"), 403
+    f = request.form
+    date = f.get("date", "").strip()
+    try:
+        _dt.date.fromisoformat(date)
+    except ValueError:
+        return jsonify(ok=False, error="Enter the date as YYYY-MM-DD.")
+    cfg = dict(chan.get("autopilot") or {})
+    planned = dict(cfg.get("planned") or {})
+    if f.get("clear", "").lower() in ("1", "true", "yes", "on"):
+        planned.pop(date, None)
+    else:
+        plan = {}
+        for key, cap in (("title", 100), ("thumb_text", 40), ("scene", 80), ("series", 40)):
+            val = " ".join(f.get(key, "").split())[:cap]
+            if val:
+                plan[key] = val
+        if plan.get("thumb_text"):
+            import thumb_text
+            problem = thumb_text.why_not(plan["thumb_text"])
+            if problem:
+                return jsonify(ok=False, error=f"Thumbnail text: {problem}")
+        if plan:
+            planned[date] = plan
+        else:
+            planned.pop(date, None)
+    cfg["planned"] = planned
+    chan["autopilot"] = cfg
+    ch.save_channel(cid, chan)
+    return jsonify(ok=True, planned=[{"date": d, **v} for d, v in sorted(planned.items())])
+
+
 @app.route("/api/channel/<cid>/autopilot", methods=["POST"])
 @auth.login_required
 def channel_autopilot_config(cid):
-    """Save a channel's cadence config (enabled, days, models, lead time)."""
+    """Save a channel's schedule (on/off, days, time, time zone, how each
+    video is made). Turning it on is refused until it could actually run."""
     chan = ch.get_channel(cid)
     if chan is None:
         return jsonify(ok=False, error="Channel not found"), 404
@@ -1699,27 +2133,61 @@ def channel_autopilot_config(cid):
     if "enabled" in f:
         cfg["enabled"] = f.get("enabled", "").lower() in ("1", "true", "on", "yes")
     if "days" in f:
-        cfg["days"] = [d.strip().lower() for d in f.get("days", "").split(",")
-                       if d.strip().lower() in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")]
+        picked = {d.strip().lower() for d in f.get("days", "").split(",")}
+        cfg["days"] = [d for d in _WEEKDAYS if d in picked]
         cfg["videos_per_week"] = len(cfg["days"])
-    for key, cast in (("publish_hour_utc", int), ("fresh_tracks", int),
-                      ("song_count", int), ("lead_hours", float)):
+    if "publish_time" in f:
+        hm = autopilot.parse_time(f.get("publish_time", ""))
+        if hm is None:
+            return jsonify(ok=False, error="Enter the publish time as hours and minutes.")
+        cfg["publish_time"] = f"{hm[0]:02d}:{hm[1]:02d}"
+    if "timezone" in f:
+        zone = f.get("timezone", "").strip()
+        if not autopilot.valid_timezone(zone):
+            return jsonify(ok=False, error=f"Unknown time zone: {zone or '(none)'}.")
+        cfg["timezone"] = zone
+    for key, cast, lo, hi in (("publish_hour_utc", int, 0, 23), ("fresh_tracks", int, 0, 40),
+                              ("song_count", int, 1, 40), ("lead_hours", float, 6, 96),
+                              ("target_minutes", int, 0, 240), ("tiktok_count", int, 0, 18)):
         if key in f:
             try:
-                cfg[key] = cast(f.get(key))
+                cfg[key] = max(lo, min(hi, cast(f.get(key))))
             except (TypeError, ValueError):
                 pass
-    if "loop_model" in f and f.get("loop_model") in (
-            "kling_v16", "kling_v21", "seedance_lite", "hailuo_pro", "seedance_pro"):
-        want = f.get("loop_model")
+    want = branding.resolve_loop(f.get("loop_model", ""))
+    if "loop_model" in f and want in tasks.LOOP_MODELS:
         if not tiers.model_allowed(session.get("user", ""), want):
             t = tiers.tier(session.get("user", ""))
             return jsonify(ok=False, error=f"The {t['label']} plan doesn't include "
-                           f"the {want} model. Upgrade to use it.")
+                           f"that loop model. Upgrade to use it.")
         cfg["loop_model"] = want
+
+    if cfg.get("enabled"):
+        import thumb_text
+        import youtube_upload as yu
+        if thumb_text.mode(cid) == "list_only" and len(thumb_text.approved(cid)) < THUMB_TEXT_MIN:
+            return jsonify(ok=False, error=f"Approve at least {THUMB_TEXT_MIN} thumbnail phrases in Channel "
+                                           f"Setup first, so scheduled videos only use words you chose.")
+        if not cfg.get("days"):
+            return jsonify(ok=False, error="Pick at least one day of the week.")
+        if not (cfg.get("publish_time") and cfg.get("timezone")):
+            return jsonify(ok=False, error="Set the publish time before turning the schedule on.")
+        if not ch.is_complete(cid):
+            return jsonify(ok=False, error="Finish Channel Setup before turning the schedule on.")
+        if not yu.is_connected(cid):
+            return jsonify(ok=False, error="Connect your YouTube channel before turning the "
+                                           "schedule on. Nothing can be published without it.")
+        if not tiers.can_publish(session.get("user", "")):
+            return jsonify(ok=False, error="Your plan builds drafts but does not publish. "
+                                           "Upgrade to schedule videos.")
+
     chan["autopilot"] = cfg
     ch.save_channel(cid, chan)
-    return jsonify(ok=True, autopilot=cfg)
+    if cfg.get("enabled"):
+        autopilot.wake()
+    shown = dict(cfg, loop_model=branding.loop_value(cfg.get("loop_model"), session.get("user", "")))
+    return jsonify(ok=True, autopilot=shown,
+                   upcoming=autopilot.upcoming(cfg) if cfg.get("publish_time") else [])
 
 
 @app.route("/api/suggest-slot")
@@ -1727,63 +2195,6 @@ def channel_autopilot_config(cid):
 def api_suggest_slot():
     slot = tasks.suggest_next_slot()
     return jsonify(ok=True, slot=slot)
-
-
-@app.route("/api/batch-schedule", methods=["POST"])
-@auth.login_required
-def api_batch_schedule():
-    """Create project shells on selected weekdays over the next N months."""
-    days_req = request.form.getlist("days")
-    try:
-        months = max(1, min(6, int(request.form.get("months", 1))))
-    except ValueError:
-        months = 1
-
-    day_map = {
-        "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
-        "friday": 4, "saturday": 5, "sunday": 6,
-    }
-    selected = {day_map[d] for d in days_req if d in day_map}
-    if not selected:
-        return jsonify(ok=False, error="No valid days selected.")
-
-    # Compute end date (N calendar months from today)
-    today     = date.today()
-    end_month = today.month + months
-    end_year  = today.year + (end_month - 1) // 12
-    end_month = ((end_month - 1) % 12) + 1
-    last_day  = _calendar.monthrange(end_year, end_month)[1]
-    end_date  = date(end_year, end_month, min(today.day, last_day))
-
-    # Already-occupied dates for this channel (skip rather than double-book)
-    cid = session.get("channel_id", "")
-    channel_projects = state.projects_for_channel(cid) if cid else []
-    occupied = {p.get("scheduled_date") for p in channel_projects if p.get("scheduled_date")}
-
-    # Get channel name for stamping on new projects
-    channel = ch.get_channel(cid) if cid else None
-    channel_name = (channel or {}).get("channel_name", "Ultra Focus Zone")
-
-    created_dates = []
-    skipped = 0
-    cur = today + timedelta(days=1)
-    while cur <= end_date:
-        if cur.weekday() in selected:
-            ds = cur.isoformat()
-            if ds in occupied:
-                skipped += 1
-            else:
-                proj = state.create_project()
-                state.update_project(proj["id"],
-                    scheduled_date=ds,
-                    channel_id=cid,
-                    song_config={"channel_name": channel_name},
-                )
-                created_dates.append(ds)
-                occupied.add(ds)
-        cur += timedelta(days=1)
-
-    return jsonify(ok=True, created=len(created_dates), skipped=skipped, dates=created_dates)
 
 
 # ── Schedule update ───────────────────────────────────────────────────────
@@ -1807,11 +2218,12 @@ def project_status(pid):
     project = state.get_project(pid)
     if project is None:
         return jsonify(ok=False, error="Not found"), 404
+    task = branding.project_view(project, session.get("user", ""))["task"]
     return jsonify(
         ok=True,
         step=project["step"],
         status=project["status"],
-        task=project["task"],
+        task=task,
         files={k: (v is not None) for k, v in project["files"].items()},
     )
 
@@ -1822,9 +2234,11 @@ def project_status(pid):
 @auth.login_required
 def api_project(pid):
     """Return full project JSON consumed by the calendar panel."""
-    p = state.get_project(pid)
-    if p is None:
+    raw = state.get_project(pid)
+    if raw is None:
         return jsonify(ok=False, error="Not found"), 404
+    user = session.get("user", "")
+    p = branding.project_view(raw, user)   # supplier names never leave for a customer
 
     # Convert absolute file paths to basenames (used as /files/<basename> URLs)
     files_out = {}
@@ -1845,7 +2259,9 @@ def api_project(pid):
         title_suggestions=p.get("title_suggestions", []),
         candidate_images=candidates_out,
         files=files_out,
-        default_loop_model=_default_loop_model(p),
+        default_loop_model=branding.loop_value(_default_loop_model(raw), user),
+        loop_model_options=branding.loop_options(user),
+        loop_model_names=branding.loop_names(user),
         tiktok_cuts=[{**c, "file": _fname(c.get("file")), "loop": _fname(c.get("loop")),
                       "song": _fname(c.get("song")), "poster": _fname(c.get("poster"))}
                      for c in (p.get("tiktok_cuts") or [])],
@@ -1927,9 +2343,10 @@ def image_library_page():
         return redirect(url_for("onboarding"))
     data = il.load(cid)
     used_set = set(data.get("used_images", []))
+    aside = data.get("archived") or {}
     batches_out = []
     for b in data["batches"]:
-        imgs = [_fname(p) for p in b["images"]]
+        imgs = [_fname(p) for p in b["images"] if _fname(p) not in aside]
         if imgs:
             batches_out.append({
                 "id":         b["id"],
@@ -1941,6 +2358,8 @@ def image_library_page():
         "image_library.html",
         batches=batches_out,
         used_images=sorted(used_set),
+        archived_images=[{"name": n, "why": (v or {}).get("why", ""), "at": (v or {}).get("at", "")}
+                         for n, v in sorted(aside.items())],
         generating=data["generating"],
         generate_error=data.get("generate_error"),
     )
@@ -1964,6 +2383,90 @@ def images_generate():
     il.set_generating(cid, True)
     tasks.start_library_generate(cid, prompt, count)
     return jsonify(ok=True)
+
+
+# The user's own pictures. Anything smaller than this is upscaled and cropped
+# into a blurry 1080p background, so refuse it with a clear message instead.
+UPLOAD_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+UPLOAD_MIN_W, UPLOAD_MIN_H = 1024, 576
+
+
+@app.route("/images/upload", methods=["POST"])
+@auth.login_required
+def images_upload():
+    """Add the user's own images to this channel's library. From there they
+    take the same Start Project path as generated ones: Step 1b upscales and
+    crops, Step 2 animates the loop.
+
+    The browser sends one file per request (MAX_CONTENT_LENGTH is per
+    request) and passes back batch_id so files dropped together land in one
+    library batch."""
+    import io
+    from uuid import uuid4
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    import image_library as il
+
+    cid, _ = _require_channel()
+    if not cid:
+        return jsonify(ok=False, error="Complete channel setup first.")
+    files = [f for f in request.files.getlist("images") if f and f.filename]
+    if not files:
+        return jsonify(ok=False, error="No files received.")
+    batch_id = request.form.get("batch_id", "").strip() or None
+
+    tasks.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    saved, errors = [], []
+    for f in files:
+        name = Path(f.filename).name
+        if Path(name).suffix.lower() not in UPLOAD_IMAGE_EXTS:
+            errors.append(f"{name}: only JPG, PNG or WebP files are accepted.")
+            continue
+        raw = f.read()
+        try:
+            im = Image.open(io.BytesIO(raw))
+            im.load()
+        except (UnidentifiedImageError, OSError):
+            errors.append(f"{name}: not a readable image.")
+            continue
+        fmt = im.format
+        # Phone photos carry their rotation in EXIF; bake it in or the crop
+        # would run sideways.
+        rotated = im.getexif().get(0x0112, 1) not in (None, 1)
+        if rotated:
+            im = ImageOps.exif_transpose(im)
+        w, h = im.size
+        if w < UPLOAD_MIN_W or h < UPLOAD_MIN_H:
+            errors.append(f"{name}: {w}x{h} is too small "
+                          f"(at least {UPLOAD_MIN_W}x{UPLOAD_MIN_H} needed).")
+            continue
+        # Name from actual content, not the upload's extension; unique so
+        # two tenants' uploads can never collide in the shared folder.
+        stem = f"upload_{uuid4().hex[:12]}"
+        if fmt in ("JPEG", "PNG") and not rotated:
+            dest = tasks.OUTPUT_DIR / f"{stem}{'.jpg' if fmt == 'JPEG' else '.png'}"
+            dest.write_bytes(raw)          # untouched bytes: no quality loss
+        elif im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            dest = tasks.OUTPUT_DIR / f"{stem}.png"
+            im.save(dest, "PNG")
+        else:
+            dest = tasks.OUTPUT_DIR / f"{stem}.jpg"
+            im.convert("RGB").save(dest, "JPEG", quality=95)
+        saved.append(dest)
+
+    if not saved:
+        return jsonify(ok=False, error=" ".join(errors) or "Nothing uploaded.")
+    batch = il.add_uploaded(cid, saved, batch_id)
+    return jsonify(
+        ok=True,
+        batch={
+            "id":         batch["id"],
+            "prompt":     batch["prompt"],
+            "created_at": batch["created_at"],
+            "images":     [_fname(p) for p in batch["images"]],
+        },
+        added=[p.name for p in saved],
+        errors=errors,
+    )
 
 
 @app.route("/api/images/status")
@@ -2035,6 +2538,37 @@ def images_delete():
     return jsonify(ok=True)
 
 
+@app.route("/images/archive", methods=["POST"])
+@auth.login_required
+def images_archive():
+    """Set an image aside: it stays on disk and can be restored, but no
+    video will draw it from the pool."""
+    import image_library as il
+    cid, _ = _require_channel()
+    filename = request.form.get("filename", "").strip()
+    if not cid or not filename:
+        return jsonify(ok=False, error="No filename.")
+    if not _library_has_image(cid, Path(filename).name):
+        return jsonify(ok=False, error="Image not found."), 404
+    il.archive_image(cid, filename, request.form.get("why", ""))
+    return jsonify(ok=True, archived=len(il.archived(cid)))
+
+
+@app.route("/images/unarchive", methods=["POST"])
+@auth.login_required
+def images_unarchive():
+    """Put an archived image back in the pool."""
+    import image_library as il
+    cid, _ = _require_channel()
+    filename = request.form.get("filename", "").strip()
+    if not cid or not filename:
+        return jsonify(ok=False, error="No filename.")
+    if not _library_has_image(cid, Path(filename).name):
+        return jsonify(ok=False, error="Image not found."), 404
+    il.unarchive_image(cid, filename)
+    return jsonify(ok=True, archived=len(il.archived(cid)))
+
+
 # ---------------------------------------------------------------------------
 def _active_music_dir():
     """The active channel's private music library, or None if no channel."""
@@ -2047,7 +2581,29 @@ def _active_music_dir():
 def list_songs():
     mdir = _active_music_dir()
     files = sorted(p for p in mdir.glob("*.mp3") if not p.name.startswith("._")) if mdir else []
-    return jsonify(total=len(files), files=[f.name for f in files])
+    kept_out = music_library.blocked(g.get("active_cid", ""))
+    return jsonify(total=len(files), files=[f.name for f in files], blocked=kept_out,
+                   usable=len([f for f in files if f.name not in kept_out]))
+
+
+@app.route("/api/songs/<filename>/block", methods=["POST"])
+@auth.login_required
+def block_song(filename):
+    """Keep a track out of every future video on this channel, e.g. after a
+    Content ID claim. The file and its record stay."""
+    mdir = _active_music_dir()
+    path = (mdir / Path(filename).name) if mdir else None
+    if path is None or not path.exists() or path.suffix.lower() != ".mp3":
+        return jsonify(ok=False, error="File not found"), 404
+    music_library.block(g.get("active_cid", ""), path.name, request.form.get("reason", ""))
+    return jsonify(ok=True, blocked=music_library.blocked(g.get("active_cid", "")))
+
+
+@app.route("/api/songs/<filename>/unblock", methods=["POST"])
+@auth.login_required
+def unblock_song(filename):
+    music_library.unblock(g.get("active_cid", ""), Path(filename).name)
+    return jsonify(ok=True, blocked=music_library.blocked(g.get("active_cid", "")))
 
 
 @app.route("/api/songs/count")
@@ -2056,6 +2612,16 @@ def songs_count():
     mdir = _active_music_dir()
     n = len([p for p in mdir.glob("*.mp3") if not p.name.startswith("._")]) if mdir else 0
     return jsonify(total=n)
+
+
+@app.route("/api/songs/status")
+@auth.login_required
+def songs_status():
+    """Library totals and starter-soundtrack progress for the active channel."""
+    cid = g.get("active_cid", "")
+    if not cid:
+        return jsonify(ok=True, total=0, seeding=music_library._default()["seeding"])
+    return jsonify(ok=True, **music_library.totals(cid))
 
 
 @app.route("/api/songs/<filename>")
@@ -2078,6 +2644,7 @@ def delete_song(filename):
     if path is None or not path.exists() or path.suffix.lower() != ".mp3":
         return jsonify(ok=False, error="File not found"), 404
     path.unlink()
+    music_library.remove(g.get("active_cid", ""), path.name)
     return jsonify(ok=True)
 
 

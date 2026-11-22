@@ -29,13 +29,13 @@ CONFIG_FILE = Path(__file__).parent.parent / "UltraFocusZone_Automation" / "conf
 # AmbiHub tiers (prices in cents). Pro = 25 videos (the locked margin-safe cap).
 SPECS = [
     {"plan": "starter", "name": "AmbiHub Starter",
-     "description": "6 videos/month, 1 channel, Kling loops, publishes to YouTube.",
+     "description": "6 videos/month, 1 channel, locked-camera loops, publishes to YouTube.",
      "amount": 2900, "videos": 6},
     {"plan": "growth", "name": "AmbiHub Growth",
-     "description": "15 videos/month, 3 channels, more video models, scheduling.",
+     "description": "15 videos/month, 3 channels, more loop styles, scheduling.",
      "amount": 6900, "videos": 15},
     {"plan": "pro", "name": "AmbiHub Pro",
-     "description": "25 videos/month, unlimited channels, all models incl. Seedance Pro 1080p.",
+     "description": "25 videos/month, unlimited channels, every loop style incl. Premium full HD.",
      "amount": 12900, "videos": 25},
 ]
 

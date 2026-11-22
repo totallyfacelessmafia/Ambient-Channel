@@ -4,7 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}AmbiHub{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=7">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=11">
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}?v=1">
 </head>
 <body>
   {% if session.user %}
@@ -31,7 +34,7 @@
       </div>
       {% endif %}
       <div class="htools">
-        <button type="button" class="btn btn-primary btn-sm" onclick="newVideo(this)">+ New Video</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="newVideo(this)">New video</button>
         <span class="nav-user">{{ session.user }}</span>
         <form method="POST" action="{{ url_for('logout') }}" style="display:inline">
           <button type="submit" class="btn btn-ghost btn-sm">Logout</button>
@@ -45,6 +48,8 @@
            href="{{ url_for('index') }}"><span class="ico">⌂</span> Home</a>
         <a class="side-item {% if request.endpoint == 'my_videos' %}active{% endif %}"
            href="{{ url_for('my_videos') }}"><span class="ico">▸</span> My Videos</a>
+        <a class="side-item {% if request.endpoint == 'schedule_page' %}active{% endif %}"
+           href="{{ url_for('schedule_page') }}"><span class="ico">◷</span> Schedule</a>
         <a class="side-item {% if request.endpoint == 'research_page' %}active{% endif %}"
            href="{{ url_for('research_page') }}"><span class="ico">◎</span> Research
           {% if g.research_unseen > 0 %}<span class="nav-badge">{{ g.research_unseen }}</span>{% endif %}</a>
@@ -70,7 +75,7 @@
     <div class="panel-backdrop" id="panel-backdrop" onclick="closePanel()"></div>
   </div>
 
-  <script src="{{ url_for('static', filename='panel.js') }}"></script>
+  <script src="{{ url_for('static', filename='panel.js') }}?v=2"></script>
   <script>
     function toggleChannelMenu(e) {
       e.stopPropagation();
@@ -97,7 +102,7 @@
           if (j.ok) { location.href = '/project/' + j.pid; }
           else if (j.redirect) { location.href = j.redirect; }
           else { alert(j.error || 'Could not create a project.');
-                 if (btn) { btn.disabled = false; btn.textContent = '+ New Video'; } }
+                 if (btn) { btn.disabled = false; btn.textContent = 'New video'; } }
         });
     }
   </script>

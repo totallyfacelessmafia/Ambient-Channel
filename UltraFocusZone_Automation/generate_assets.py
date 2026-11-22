@@ -46,12 +46,12 @@ BG_W,    BG_H    = 1920, 1080
 
 WHITE = (255, 255, 255, 255)
 
-# Automatically appended to every --prompt to keep the channel's visual style
+# Automatically appended to every --prompt: photographic quality only. The
+# setting, light and colours come from the channel's own notes and the plan;
+# a scene here would override them on every channel (it once forced dark teal
+# ocean cliffs onto every image).
 PROMPT_STYLE = (
-    ", ultra-modern minimalist home office with floor-to-ceiling glass walls, "
-    "dramatic ocean cliffs or mountain coastline visible through windows, "
-    "dark moody cinematic lighting with deep teal and blue tones, "
-    "luxury architectural interior photography, photorealistic, hyperrealistic, "
+    ", architectural interior photography, photorealistic, hyperrealistic, "
     "shot on a high-end full-frame cinema camera, razor-sharp focus, "
     "intricate material textures, high dynamic range, "
     "no people, ultra-detailed, 8K"
@@ -165,15 +165,19 @@ def generate_ai_image(prompt: str, output_path: Path) -> None:
     print(f"  Raw image  : {output_path.name}")
 
 
-def generate_ai_images(prompt: str, out_dir: Path, slug: str, count: int = 5) -> list[Path]:
+def generate_ai_images(prompt: str, out_dir: Path, slug: str, count: int = 5,
+                       style: str | None = None) -> list[Path]:
     """
     Generate `count` candidate images via fal.ai FLUX in a single API call.
     Saves them as <slug>_candidate_1.jpg … <slug>_candidate_N.jpg.
     Returns the list of saved Paths.
+
+    style: the channel's own suffix (channel["image_style"]), used instead of
+    the generic PROMPT_STYLE when the channel has one.
     """
     os.environ["FAL_KEY"] = load_fal_key()
 
-    full_prompt = prompt + PROMPT_STYLE
+    full_prompt = prompt + (style if style else PROMPT_STYLE)
     print(f"  Prompt     : {full_prompt[:100]}...")
     print(f"  Generating {count} images via fal.ai FLUX 1.1 Pro Ultra...")
 
@@ -663,6 +667,33 @@ HAILUO_PROMPT = (
     "No sunrise, sunset, golden hour, or day-to-night. Calm, serene ambient scene."
 )
 
+# ── Prompts written for one image ──────────────────────────────────────────
+# The fixed prompts above name an ocean and trees, which most scenes do not
+# have, and ask for "barely perceptible" motion: on a city or mountain view the
+# model found nothing it was allowed to move, and every loop from 2026-10-14 to
+# 10-30 played as a still image. When the caller knows what is in the picture
+# (scene) and what in it should move (motion), the prompt says exactly that,
+# with the same camera and lighting rules as the fixed prompts.
+
+def scene_prompt(model: str, scene: str, motion: list) -> str:
+    """The animation prompt for one image: its scene, its moving parts, and
+    the locked camera and steady light every loop needs."""
+    moving = " ".join(m.strip().rstrip(".") + "." for m in motion if m and m.strip())
+    if model.startswith("kling"):
+        return (f"{scene.strip().rstrip('.')}. No people, no figures. "
+                "Static shot, locked-off frame, zero camera movement, fixed tripod perspective. "
+                "The room, the furniture and every object inside stay completely still. "
+                f"Clearly visible, continuous, natural motion in real time: {moving} "
+                "Real-time footage, not a time-lapse. Time of day, lighting and colour do not change; "
+                "no new light sources.")
+    return (f"{scene.strip().rstrip('.')}, no people. {moving} "
+            "Everything inside the room stays still. "
+            "Fixed tripod perspective, locked-off frame, zero camera movement. "
+            "Lighting stays as in the first frame, no new light sources. "
+            "The sky and clouds stay still. "
+            "Real-time footage at normal 1x speed, slow and calm, not a time-lapse.")
+
+
 # ---------------------------------------------------------------------------
 # Model registry — one entry per supported AI video model
 # ---------------------------------------------------------------------------
@@ -732,12 +763,16 @@ def generate_animated_loop_ai(
     source: Path,
     output: Path,
     model: str = "kling_v16",
+    scene: str = "",
+    motion: list | None = None,
 ) -> None:
     """
     Animate a still image using a fal.ai image-to-video model and bake in a
     crossfade dissolve so the clip loops seamlessly.
 
-    Each model uses its own tailored prompt from AI_VIDEO_MODELS["prompt"].
+    With scene and motion (what the picture shows and what in it should move)
+    the prompt is written for this image (scene_prompt); otherwise each model
+    uses its own fixed prompt from AI_VIDEO_MODELS["prompt"].
     Supported models (``model`` key):
       kling_v16     — Kling v1.6 Standard  (~$0.25, 10 s)
       kling_v21     — Kling v2.1 Standard  (~$0.28, 10 s)
@@ -759,7 +794,9 @@ def generate_animated_loop_ai(
     os.environ["FAL_KEY"] = load_fal_key()
 
     # Use the per-model prompt — each model needs its own wording
-    model_prompt = cfg["prompt"]
+    model_prompt = scene_prompt(model, scene, motion) if scene and motion else cfg["prompt"]
+    if scene and motion:
+        print(f"  Motion     : {'; '.join(motion)}")
 
     # Upload the source image to fal.ai storage so the model can read it
     print(f"  Uploading image to fal.ai for {cfg['label']}...")
@@ -959,24 +996,46 @@ def generate_music_stable_audio(
 CROSSFADE_DURATION = 1.5
 
 
+def _clip_seconds(clip: Path, fallback: float) -> float:
+    """Real length of a clip (models return 10.04 s, 5.04 s and so on)."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(clip)],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        seconds = float(out)
+        return seconds if seconds > 0 else float(fallback)
+    except Exception:
+        return float(fallback)
+
+
 def _apply_crossfade_loop(raw_clip: Path, output: Path, clip_duration: int) -> None:
     """
     Crossfade the end of the clip back into its own beginning so it loops
-    invisibly.  The output is clip_duration seconds long; the final
-    CROSSFADE_DURATION seconds are a dissolve from the clip's end frame
-    into its start frame, hiding the seam when the player loops.
+    invisibly.
+
+    The dissolve ends on the raw clip's frame at CROSSFADE_DURATION, so the
+    loop has to START there too: the output is the raw clip from
+    CROSSFADE_DURATION to its end, with the last CROSSFADE_DURATION seconds
+    dissolving into the raw clip's opening. Its last frame then leads straight
+    into its first. (Starting the output at 0 instead, as this did before
+    2026-10-01, jumped back CROSSFADE_DURATION seconds on every repeat.)
+    The output is CROSSFADE_DURATION shorter than the raw clip.
     """
-    offset = clip_duration - CROSSFADE_DURATION
+    seconds = _clip_seconds(raw_clip, clip_duration)
+    xf      = min(CROSSFADE_DURATION, seconds / 4)
+    offset  = seconds - xf
     vf = (
-        f"[0:v][1:v]xfade=transition=fade:"
-        f"duration={CROSSFADE_DURATION}:offset={offset:.3f}[v]"
+        f"[0:v][1:v]xfade=transition=fade:duration={xf:.3f}:offset={offset:.3f},"
+        f"trim=start={xf:.3f},setpts=PTS-STARTPTS[v]"
     )
     base = [
         "ffmpeg", "-y",
         "-i", str(raw_clip), "-i", str(raw_clip),
         "-filter_complex", vf,
         "-map", "[v]",
-        "-t", str(clip_duration),
+        "-t", f"{offset:.3f}",
     ]
     result = subprocess.run(
         base + ["-pix_fmt", "yuv420p", "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", str(output)],

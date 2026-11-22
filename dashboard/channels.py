@@ -44,18 +44,25 @@ def _channel_default() -> dict:
         "scene_notes":        "",
         "style_refs":         [],      # filenames in style_refs/<cid>/
         "ref_channels":       [],
+        "title_lead":         "",            # phrase every title opens with (SEO rule)
+        "title_no_year":      False,         # keep calendar years out of titles
+        "title_pattern":      "",            # e.g. "{lead} | {scene} | {description} ({length})"
         "channel_thumbnails": [],
         "subtitle":           "",
         "music_style":        "electronic, ambient, deep, slow, warm, instrumental",
         "overlay_style":      "default",  # "default" | "minimal" | "none"
         "logo_filename":      "",          # PNG or GIF filename in logos/<cid>/
+        "thumb_text":         {},          # this channel's thumbnail phrase list (thumb_text.py)
         "autopilot": {                     # hands-free cadence (autopilot.py)
             "enabled":          False,
             "videos_per_week":  3,
             "days":             ["mon", "wed", "fri"],
-            "publish_hour_utc": 14,
-            "loop_model":       "kling_v16",   # tier capability map hook
+            "publish_time":     "",            # "HH:MM" wall clock in `timezone`
+            "timezone":         "",            # IANA name, e.g. America/Los_Angeles
+            "publish_hour_utc": 14,            # pre-time-zone schedules only
+            "loop_model":       "seedance_lite",   # locked camera (Kling drifts); clamped to the plan
             "fresh_tracks":     5,             # Stable Audio tracks per video
+            "target_minutes":   0,             # video length; 0 = song_count decides
             "song_count":       18,
             "lead_hours":       36,            # veto window before publishAt
         },
@@ -228,6 +235,11 @@ def image_library_file(cid: str) -> Path:
     return Path(__file__).parent / f"image_library_{cid}.json"
 
 
+def music_library_file(cid: str) -> Path:
+    """Per-channel music-library index (music_library.py)."""
+    return Path(__file__).parent / f"music_library_{cid}.json"
+
+
 def save_logo(cid: str, file_storage) -> str:
     """Save an uploaded PNG/GIF logo and return the filename."""
     from werkzeug.utils import secure_filename
@@ -250,23 +262,21 @@ def delete_logo(cid: str, filename: str) -> None:
 # ---------------------------------------------------------------------------
 
 def suggest_titles(cid: str, n: int = 8) -> list:
-    """Generate short thumbnail-text suggestions that mirror the channel's language."""
+    """Thumbnail-text suggestions for a person choosing by hand: this
+    channel's own approved phrases (thumb_text), the ones not used for longest
+    first. A channel whose list is still empty is offered phrases taken from
+    its own existing video titles until it learns one."""
     import re
+    import thumb_text
     ch = get_channel(cid)
     if ch is None:
         return []
-
-    canonical = [
-        "Locked In", "Focus Zone", "Deep Focus", "Work Music", "Deep Work",
-        "Zero Distractions", "Ultra Focus", "Flow State", "Hyper Focus",
-        "Workflow Music", "Focus Mode", "Pure Focus", "Cosmic Chill",
-    ]
+    thumb_text.seed_existing(cid)
+    out = thumb_text.ordered(cid)
+    if out:
+        return out[:n]
 
     titles = [t.get("title", "") for t in ch.get("channel_thumbnails", []) if t.get("title")]
-    lowered = " | ".join(titles).lower()
-
-    ranked = [term for term in canonical if term.lower() in lowered]
-
     mined = []
     phrase_re = re.compile(r"[a-z0-9]+(?:\s+[a-z0-9]+){0,2}", re.IGNORECASE)
     block = {
@@ -286,8 +296,7 @@ def suggest_titles(cid: str, n: int = 8) -> list:
             mined.append(phrase)
 
     seen = set()
-    out = []
-    for term in ranked + canonical + mined:
+    for term in mined:
         key = term.lower().strip()
         if key and key not in seen:
             seen.add(key)
@@ -295,6 +304,14 @@ def suggest_titles(cid: str, n: int = 8) -> list:
         if len(out) >= n:
             break
     return out[:n]
+
+
+def image_style(cid: str) -> str:
+    """This channel's own picture style suffix, appended to every image prompt
+    in place of the generic one (generate_assets.PROMPT_STYLE). Empty when the
+    channel has none, so other channels keep the generic style."""
+    c = get_channel(cid) if cid else None
+    return str((c or {}).get("image_style") or "")
 
 
 def build_prompt_prefix(cid: str) -> str:

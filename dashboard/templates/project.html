@@ -7,7 +7,7 @@
   <!-- Header -->
   <div class="project-header">
     <div>
-      <a class="back-link" href="{{ url_for('index') }}">&larr; Dashboard</a>
+      <a class="back-link" href="{{ url_for('index') }}">Back to Home</a>
       <h1>{{ project.title or 'Untitled Project' }}</h1>
       <span class="status-badge status-{{ project.status }}">
         {% if project.status == 'running' %}&#11044; Running
@@ -47,6 +47,26 @@
     </div>
   </div>
 
+  <!-- Channel manager: a held video waits here for the owner -->
+  {% if project.autopilot_state == 'held' %}
+  {% set held = (project.manager or {}).get('upload') if ((project.manager or {}).get('upload') or {}).get('ok') == false
+                else (project.manager or {}).get('image') %}
+  {% set issues = (held or {}).get('issues', []) %}
+  <section class="hold-banner" id="manager-hold" aria-label="On hold">
+    <div class="hb-text">
+      <div class="hb-title">On hold: the channel manager stopped this one before upload</div>
+      {% if issues %}<div class="hb-sub">{{ issues[0].split('. ')[0].split(': ')[0].rstrip('.') }}.</div>{% endif %}
+      {% if issues %}
+      <details><summary>Show full notes ({{ issues|length }})</summary>
+        <ul>{% for reason in issues %}<li>{{ reason }}</li>{% endfor %}</ul>
+        <div class="hb-sub" style="margin-top:8px">Or fix it and press Run Autopilot to have it checked again.</div>
+      </details>
+      {% endif %}
+    </div>
+    <button class="btn-release" onclick="releaseHold('{{ project.id }}')">Release and continue</button>
+  </section>
+  {% endif %}
+
   <!-- Autopilot: run every remaining step hands-free -->
   {% if project.youtube.upload_status != 'done' %}
   <div class="action-row" style="margin:6px 0 14px; align-items:center; gap:10px">
@@ -55,8 +75,7 @@
       &#9889; Run Autopilot
     </button>
     <span style="font-size:12px; color:var(--muted)">
-      Completes every remaining step automatically and schedules the upload
-      as private &mdash; you can veto before it goes live. Uses AI credits.
+      Finishes every step and schedules a private upload. Uses AI credits.
     </span>
   </div>
   {% endif %}
@@ -93,7 +112,7 @@
           {% elif project.candidate_images %}
             <span>Generating background from your selected image...</span>
           {% else %}
-            <span>Generating 4 images via fal.ai FLUX Pro...</span>
+            <span>Generating 4 images...</span>
           {% endif %}
           <span class="elapsed" id="elapsed">0:00</span>
         </div>
@@ -297,13 +316,8 @@
   </style>
 
   {# Model dropdown options, shared by the first run and the regenerate control #}
-  {% set loop_model_options = [
-    ('kling_v16',     'Kling v1.6 (~$0.25) ⚠ may time-lapse'),
-    ('kling_v21',     'Kling v2.1 (~$0.28) ⚠ may time-lapse'),
-    ('seedance_lite', 'Seedance Lite (~$0.36, camera_fixed)'),
-    ('seedance_pro',  'Seedance Pro (~$1.24, camera_fixed, 1080p)'),
-    ('hailuo_pro',    'Hailuo-02 Pro (~$0.48)'),
-  ] %}
+  {# loop_model_options / loop_model_names come from the server per viewer:
+     customers get neutral names, the operator gets the real ones. #}
   {% set loop_model_ids = loop_model_options|map('first')|list %}
 
   <div class="step-panel
@@ -333,7 +347,7 @@
       {% if project.status == 'running' and project.task.step_running == 2 %}
         <div class="task-running">
           <div class="spinner"></div>
-          <span>Generating video loop via fal.ai…</span>
+          <span>Generating video loop…</span>
           <span class="elapsed" id="elapsed">0:00</span>
         </div>
         <div class="progress-bar-wrap">
@@ -359,7 +373,7 @@
             <div class="loop-slot-header">
               <span class="loop-slot-label">{% if _slots|length == 1 %}Loop{% else %}Slot {{ slot|upper }}{% endif %}</span>
               {% if _model %}
-              <span class="loop-slot-model-tag">{{ _model }}</span>
+              <span class="loop-slot-model-tag">{{ loop_model_names.get(_model, 'Loop') }}</span>
               {% endif %}
             </div>
             {% if _loop %}
@@ -367,6 +381,19 @@
                    controls loop playsinline></video>
             {% else %}
             <div class="loop-slot-empty">Failed. Pick a model and regenerate.</div>
+            {% endif %}
+            {% set _chk = (project.loop_checks or {}).get(slot) %}
+            {% if _loop and _chk %}
+            <div class="loop-check {% if _chk.ok %}loop-check-ok{% elif _chk.ok is none %}loop-check-unknown{% else %}loop-check-bad{% endif %}">
+              {% if _chk.ok %}
+              <b>Loop check passed.</b> Camera is still and the loop point is clean.
+              {% elif _chk.ok is none %}
+              <b>Not checked.</b> {{ _chk.reasons|join(' ') }}
+              {% else %}
+              <b>Loop check failed.</b>
+              <ul>{% for r in _chk.reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+              {% endif %}
+            </div>
             {% endif %}
             <div class="loop-slot-controls">
               <select id="slot-{{ slot }}-model" class="form-select">
@@ -436,7 +463,7 @@
         {% if project.task.step_running == '2b' %}
         <span>Generating music via Suno &mdash; Chrome is open, do not close it&hellip;</span>
         {% else %}
-        <span>Generating music tracks &mdash; each track takes a few minutes; progress below&hellip;</span>
+        <span>Generating music tracks &mdash; about 15 seconds each; progress below&hellip;</span>
         {% endif %}
         <span class="elapsed" id="elapsed">0:00</span>
       </div>
@@ -481,20 +508,33 @@
       <div class="error-banner">{{ project.task.error }}</div>
       {% endif %}
 
-      <!-- Optional: music generation (Stable Audio via fal.ai) -->
+      {# Optional: music generation #}
       <div class="suno-panel">
         <div class="suno-panel-header">
           <h3>Generate Music</h3>
           <span class="badge-optional">Optional</span>
-          <span style="margin-left:auto; font-size:13px; color:var(--muted)">
-            {{ song_total }} track{{ 's' if song_total != 1 else '' }} in music/ folder
+          <span style="margin-left:auto; font-size:13px; color:var(--muted)" id="music-total">
+            {{ song_total }} track{{ 's' if song_total != 1 else '' }} in this channel's library
           </span>
         </div>
         <p class="hint" style="margin-bottom:12px">
-          Generates ~18 three-minute ambient tracks via fal.ai Stable Audio into
-          your music/ folder. Skip if you already have tracks there.
-          Runs in the background (~30&mdash;60 minutes) &mdash; progress appears here.
+          Generates ambient tracks (190 seconds each) into this
+          channel's library, about 15 seconds per track, in the background.
+          {% if music.allowance is not none %}
+          Your plan includes {{ music.allowance }} more generated track{{ 's' if music.allowance != 1 else '' }} for this video.
+          {% endif %}
+          Tracks a render needs but the library lacks are generated before the render.
         </p>
+        <div class="hint" id="music-seed-status"
+             style="margin-bottom:12px;{% if not music.seeding.running %} display:none{% endif %}">
+          Starter soundtrack: <span id="music-seed-done">{{ music.seeding.done }}</span> of
+          <span id="music-seed-total">{{ music.seeding.total }}</span> tracks generated&hellip;
+        </div>
+        {% if music.seeding.error and not music.seeding.running %}
+        <div class="hint" style="margin-bottom:12px; color:#c0392b">
+          Starter soundtrack: {{ music.seeding.error }}
+        </div>
+        {% endif %}
         <div class="action-row" style="flex-wrap:wrap; gap:10px; align-items:flex-end; margin-top:0">
           <div class="form-group" style="margin:0; flex:1; min-width:200px">
             <label style="font-size:13px; margin-bottom:4px; display:block">Music style</label>
@@ -513,8 +553,8 @@
             <label for="song_count">Number of songs</label>
             <input type="number" id="song_count" name="song_count"
                    value="{{ project.song_config.count }}"
-                   min="1" max="{{ song_total }}">
-            <small>{{ song_total }} songs available (A&mdash;Z)</small>
+                   min="1"{% if music.cap %} max="{{ music.cap }}"{% endif %}>
+            <small>{{ song_total }} in the library{% if music.cap %}; your plan renders up to {{ music.cap }} per video{% endif %}. Missing tracks are generated first.</small>
           </div>
           <div class="form-group">
             <label for="crossfade_sec">Crossfade (seconds)</label>
@@ -972,6 +1012,29 @@
       });
   }
 
+  // Starter soundtrack progress: onboarding seeds the channel's library in the
+  // background; while that runs, show how far it is and refresh when done.
+  (function pollMusicSeed() {
+    var box = document.getElementById('music-seed-status');
+    if (!box || box.style.display === 'none') return;
+    function tick() {
+      fetch('/api/songs/status')
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          var s = (j && j.seeding) || {};
+          document.getElementById('music-seed-done').textContent = s.done || 0;
+          document.getElementById('music-seed-total').textContent = s.total || 0;
+          var tot = document.getElementById('music-total');
+          if (tot && typeof j.total === 'number') {
+            tot.textContent = j.total + ' track' + (j.total === 1 ? '' : 's') + " in this channel's library";
+          }
+          if (s.running) { setTimeout(tick, 5000); } else { location.reload(); }
+        })
+        .catch(function () { setTimeout(tick, 10000); });
+    }
+    setTimeout(tick, 5000);
+  })();
+
   function startStep3(pid) {
     const form = document.getElementById('step3-form');
     const data = new FormData(form);
@@ -995,6 +1058,13 @@
           if (btn) { btn.disabled = false; btn.textContent = '⚡ Run Autopilot'; }
         }
       });
+  }
+
+  function releaseHold(pid) {
+    if (!confirm('Release this video?\n\nThe manager\'s concerns are set aside and the run continues to a private, scheduled upload.')) return;
+    fetch(`/project/${pid}/manager/release`, { method: 'POST' })
+      .then(r => r.json())
+      .then(j => { if (j.ok) { startPolling(pid); location.reload(); } else { alert(j.error || 'Could not release.'); } });
   }
 
   function vetoFromProject(pid) {

@@ -103,7 +103,26 @@
           <input type="text" id="music_style" name="music_style"
                  value="{{ profile.music_style }}"
                  placeholder="e.g. electronic, ambient, deep, slow, warm, instrumental">
-          <small>Style tags for the background music generated with each video (via Stable Audio).</small>
+          <small>Style tags for the background music generated with each video.</small>
+        </div>
+
+        <div class="form-group">
+          <label for="title_lead">Title Style</label>
+          <input type="text" id="title_lead" name="title_lead" maxlength="200"
+                 value="{{ profile.title_lead }}"
+                 placeholder="e.g. Deep Work Music; Music to Concentrate">
+          <small>A phrase every title opens with, so your videos sit next to the channels that
+            use it. List several, separated by semicolons, and each video opens with the one
+            used longest ago. Leave empty to let each title lead with its own search phrase.</small>
+          <input type="text" id="title_pattern" name="title_pattern" maxlength="120"
+                 value="{{ profile.title_pattern }}" style="margin-top:8px"
+                 placeholder="optional shape, e.g. {lead} | {scene} | {description} ({length})">
+          <small>Optional title shape. {scene} is the thumbnail text, {description} names the setting,
+            {length} is the video's length.</small>
+          <label class="ob-check" style="margin-top:8px">
+            <input type="checkbox" name="title_no_year" value="1"{% if profile.title_no_year %} checked{% endif %}>
+            Keep the year out of titles
+          </label>
         </div>
       </div>
     </div>
@@ -306,6 +325,62 @@
       </div>
     </div>
 
+    <div class="ob-section" id="tt-section" data-cid="{{ cid }}">
+      <div class="ob-section-label">
+        <span class="ob-step-num">5</span>
+        <div>
+          <h2>Thumbnail Text</h2>
+          <p>The short phrases printed on your thumbnails. AmbiHub learns them from what you told it
+            above and from the best-performing thumbnails on the channels you follow, then picks the one
+            that suits each video's image. It never repeats a phrase on back-to-back videos.</p>
+        </div>
+      </div>
+
+      <div class="ob-fields">
+        {% if is_new_channel %}
+        <p class="tt-note">Save your setup first. AmbiHub then studies your niche and reference channels,
+          and your suggested phrases appear here to approve.</p>
+        {% else %}
+        <div class="tt-style hidden" id="tt-style"></div>
+
+        <div class="form-group">
+          <label>Your approved phrases</label>
+          <small id="tt-count"></small>
+          <div class="tt-chips" id="tt-approved"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="tt-new">Add your own</label>
+          <div class="tt-add">
+            <input type="text" id="tt-new" maxlength="22" placeholder="e.g. Night Shift" autocomplete="off">
+            <button type="button" class="btn btn-ghost btn-sm" id="tt-add-btn">Add</button>
+          </div>
+          <small id="tt-msg" class="yt-fetch-status"></small>
+        </div>
+
+        <div class="form-group">
+          <label>Suggested for your channel</label>
+          <small>Learned from your setup and the channels you follow. Keep the ones you like; a phrase
+            you remove is never suggested again.</small>
+          <div class="tt-suggest" id="tt-suggested"></div>
+          <div class="tt-learn-row">
+            <button type="button" class="btn btn-ghost btn-sm" id="tt-learn">Find new phrases</button>
+            <small id="tt-learn-status" class="yt-fetch-status"></small>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>When choosing text for a video</label>
+          <label class="tt-mode"><input type="radio" name="tt_mode" value="list_only">
+            <span><b>My list only.</b> Use only phrases I approved.</span></label>
+          <label class="tt-mode"><input type="radio" name="tt_mode" value="list_plus">
+            <span><b>My list plus new ideas.</b> May write a new phrase in the same style when nothing on
+              the list suits the image. New phrases join the list, where I can remove them.</span></label>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
     <!-- ── Submit ── -->
     <div class="ob-actions">
       {% if profile.completed %}
@@ -322,6 +397,105 @@
 
 {% block scripts %}
 <script>
+// ── Thumbnail text: this channel's phrase list ───────────────────────────────
+(function () {
+  var section = document.getElementById('tt-section');
+  if (!section || !document.getElementById('tt-approved')) return;
+  var base = '/api/channel/' + section.dataset.cid + '/thumb-text';
+  var $ = function (id) { return document.getElementById(id); };
+  var poll = null;
+
+  function chip(text, cls, buttons, title) {
+    var el = document.createElement('span');
+    el.className = 'tt-chip ' + cls;
+    if (title) el.title = title;
+    var label = document.createElement('span');
+    label.textContent = text;
+    el.appendChild(label);
+    buttons.forEach(function (b) {
+      var btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'tt-chip-btn ' + b.cls; btn.textContent = b.label;
+      btn.setAttribute('aria-label', b.aria + ' ' + text);
+      btn.addEventListener('click', function () { act(b.action, text); });
+      el.appendChild(btn);
+    });
+    return el;
+  }
+
+  function render(d) {
+    var a = $('tt-approved'), s = $('tt-suggested');
+    a.innerHTML = ''; s.innerHTML = '';
+    d.approved.forEach(function (p) {
+      a.appendChild(chip(p.text, p.recent ? 'tt-chip-recent' : '',
+        [{ label: '\u00d7', cls: 'no', action: 'remove', aria: 'Remove' }],
+        p.recent ? 'Used on a recent video, so it rests for now' : ''));
+    });
+    if (!d.approved.length) a.innerHTML = '<span class="tt-empty">No approved phrases yet.</span>';
+    d.suggested.forEach(function (p) {
+      var row = document.createElement('div');
+      row.className = 'tt-suggest-row';
+      row.appendChild(chip(p.text, 'tt-chip-suggested',
+        [{ label: 'Keep', cls: 'ok', action: 'keep', aria: 'Keep' },
+         { label: '\u00d7', cls: 'no', action: 'reject', aria: 'Remove' }]));
+      var why = document.createElement('span');
+      why.className = 'tt-why'; why.textContent = p.why || '';
+      row.appendChild(why);
+      s.appendChild(row);
+    });
+    if (!d.suggested.length) {
+      s.innerHTML = '<span class="tt-empty">' + (d.learning ? 'Studying your niche and reference channels\u2026'
+        : d.learned ? 'No suggestions waiting.' : 'Nothing learned yet.') + '</span>';
+    }
+    var n = d.approved.length, wk = d.per_week;
+    $('tt-count').textContent = n + (n === 1 ? ' phrase' : ' phrases') +
+      (wk && n ? '. At ' + wk + (wk === 1 ? ' video' : ' videos') + ' a week, each one comes around about every ' +
+        Math.max(1, Math.round(n / wk)) + (Math.round(n / wk) === 1 ? ' week.' : ' weeks.') : '.') +
+      (d.mode === 'list_only' && n < d.min_for_schedule ? ' Approve at least ' + d.min_for_schedule + ' to run on a schedule.' : '');
+    var st = $('tt-style');
+    st.textContent = d.style ? 'What works in your niche: ' + d.style : '';
+    st.classList.toggle('hidden', !d.style);
+    document.querySelectorAll('input[name=tt_mode]').forEach(function (r) { r.checked = r.value === d.mode; });
+    $('tt-learn').disabled = !!d.learning;
+    $('tt-learn-status').textContent = d.learning ? 'Looking for new phrases, about a minute\u2026' : (d.error || '');
+    if (d.learning && !poll) poll = setInterval(load, 4000);
+    if (!d.learning && poll) { clearInterval(poll); poll = null; }
+  }
+
+  function load() {
+    fetch(base).then(function (r) { return r.json(); }).then(function (d) { if (d.ok) render(d); });
+  }
+  function post(path, fields) {
+    var fd = new FormData();
+    Object.keys(fields).forEach(function (k) { fd.append(k, fields[k]); });
+    return fetch(base + path, { method: 'POST', body: fd }).then(function (r) { return r.json(); });
+  }
+  function act(action, text) {
+    post('/phrase', { action: action, text: text }).then(function (d) {
+      $('tt-msg').textContent = d.ok ? '' : (d.error || 'Could not save that.');
+      if (d.ok) render(d);
+    });
+  }
+  function add() {
+    var input = $('tt-new'), text = input.value.trim();
+    if (!text) return;
+    post('/phrase', { action: 'add', text: text }).then(function (d) {
+      $('tt-msg').textContent = d.ok ? '' : (d.error || 'Could not add that.');
+      if (d.ok) { input.value = ''; render(d); }
+    });
+  }
+  $('tt-add-btn').addEventListener('click', add);
+  $('tt-new').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  $('tt-learn').addEventListener('click', function () {
+    post('/learn', {}).then(function (d) {
+      if (d.ok) render(d); else $('tt-learn-status').textContent = d.error || 'Could not start.';
+    });
+  });
+  document.querySelectorAll('input[name=tt_mode]').forEach(function (r) {
+    r.addEventListener('change', function () { post('/mode', { mode: r.value }).then(function (d) { if (d.ok) render(d); }); });
+  });
+  load();
+})();
+
 // ── Vibe chip toggle ──────────────────────────────────────────────────────────
 document.querySelectorAll('.vibe-chip input').forEach(function(cb) {
   cb.addEventListener('change', function() {

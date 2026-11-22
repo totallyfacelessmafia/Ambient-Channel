@@ -19,8 +19,6 @@
   var _loopDuration  = 30;
   var _songCount     = 18;
   var _songTotal     = 18;
-  var _ccDays        = new Set();
-  var _ccMonths      = 1;
   var _currentView   = 'calendar';
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -234,66 +232,6 @@
     listEl.innerHTML = html;
   }
 
-  // ── Control Center ────────────────────────────────────────────────────────
-
-  window.ccToggleDay = function (day, btn) {
-    if (_ccDays.has(day)) {
-      _ccDays.delete(day);
-      btn.classList.remove('active');
-    } else {
-      _ccDays.add(day);
-      btn.classList.add('active');
-    }
-    ccUpdateCount();
-  };
-
-  window.ccSetMonths = function (n, btn) {
-    _ccMonths = n;
-    document.querySelectorAll('.cc-tab').forEach(function (b) { b.classList.remove('active'); });
-    btn.classList.add('active');
-    ccUpdateCount();
-  };
-
-  function ccUpdateCount() {
-    var countEl = f('cc-count');
-    if (!countEl) return;
-    if (_ccDays.size === 0) { countEl.textContent = '0 projects'; return; }
-
-    var dayMap = { monday:1, tuesday:2, wednesday:3, thursday:4, friday:5, saturday:6, sunday:0 };
-    var selectedNums = [];
-    _ccDays.forEach(function (d) { if (dayMap[d] !== undefined) selectedNums.push(dayMap[d]); });
-
-    var today = new Date();
-    var end   = new Date(today);
-    end.setMonth(end.getMonth() + _ccMonths);
-
-    var count = 0;
-    var cur   = new Date(today);
-    cur.setDate(cur.getDate() + 1);
-    while (cur <= end) {
-      if (selectedNums.indexOf(cur.getDay()) !== -1) count++;
-      cur.setDate(cur.getDate() + 1);
-    }
-    countEl.textContent = count + ' project' + (count !== 1 ? 's' : '');
-  }
-
-  window.ccCreateSchedule = function () {
-    if (_ccDays.size === 0) { alert('Select at least one day of the week.'); return; }
-    var days = Array.from(_ccDays);
-    var fd   = new FormData();
-    days.forEach(function (d) { fd.append('days', d); });
-    fd.append('months', String(_ccMonths));
-    fetch('/api/batch-schedule', { method: 'POST', body: fd })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!d.ok) { alert(d.error || 'Failed to create schedule.'); return; }
-        var msg = 'Created ' + d.created + ' project' + (d.created !== 1 ? 's' : '');
-        if (d.skipped) msg += ', skipped ' + d.skipped + ' already-occupied date' + (d.skipped !== 1 ? 's' : '') + '.';
-        alert(msg);
-        location.reload();
-      });
-  };
-
   // ── Panel open/close ───────────────────────────────────────────────────────
   window.openPanel = function (pid) {
     _currentPid = pid;
@@ -432,13 +370,13 @@
     // Running state
     if (p.status === 'running') {
       var runMsg = 'Working\u2026';
-      if (p.task.step_running === 1 && !p.candidate_images.length) runMsg = 'Generating images via fal.ai\u2026';
+      if (p.task.step_running === 1 && !p.candidate_images.length) runMsg = 'Generating images\u2026';
       else if (p.task.step_running === 1 && p.candidate_images.length && !p.files.raw_image) runMsg = 'Creating background\u2026';
       else if (p.task.step_running === 1 && p.files.raw_image) runMsg = 'Generating thumbnail\u2026';
       else if (p.task.step_running === 2) runMsg = 'Generating video loop\u2026';
-      else if (p.task.step_running === '2b') runMsg = 'Generating music via Suno (Chrome is open)\u2026';
-      else if (p.task.step_running === '2b_beatoven') runMsg = 'Generating music via Beatoven (fal.ai)\u2026';
-      else if (p.task.step_running === '2b_stable_audio') runMsg = 'Generating music via Stable Audio (fal.ai)\u2026';
+      else if (p.task.step_running === '2b') runMsg = 'Generating music (Chrome is open)\u2026';
+      else if (p.task.step_running === '2b_beatoven') runMsg = 'Generating music\u2026';
+      else if (p.task.step_running === '2b_stable_audio') runMsg = 'Generating music\u2026';
       else if (p.task.step_running === 3) runMsg = 'Building 1-hour video (~10\u201315 min)\u2026';
       else if (p.task.step_running === '3b_tiktok') runMsg = 'Rendering TikTok cuts (one per song)\u2026';
       else if (p.task.step_running === '3b_captions') runMsg = 'Writing TikTok captions from research\u2026';
@@ -616,13 +554,10 @@
     if (p.step === 2 && p.status !== 'running') {
       var hasA = p.files && p.files.loop_a;
       var hasB = p.files && p.files.loop_b;
-      var loopModels = [
-        ['kling_v16',     'Kling v1.6 (~$0.25) ⚠ may time-lapse'],
-        ['kling_v21',     'Kling v2.1 (~$0.28) ⚠ may time-lapse'],
-        ['seedance_lite', 'Seedance Lite (~$0.36, camera_fixed)'],
-        ['seedance_pro',  'Seedance Pro (~$1.24, camera_fixed, 1080p)'],
-        ['hailuo_pro',    'Hailuo-02 Pro (~$0.48)']
-      ];
+      // Choices and display names come from the server for this viewer:
+      // neutral names for customers, the real ones for the operator.
+      var loopModels = p.loop_model_options || [];
+      var loopNames  = p.loop_model_names || {};
       var loopModelIds = loopModels.map(function (m) { return m[0]; });
       var modelSelect = function (id, selected) {
         var sel = loopModelIds.indexOf(selected) >= 0 ? selected : p.default_loop_model;
@@ -639,7 +574,7 @@
           var loop  = p.files['loop_' + slot];
           var model = p.files['loop_' + slot + '_model'];
           var label = slots.length === 1 ? 'Loop' : 'Slot ' + slot.toUpperCase();
-          html += '<div class="panel-section-label">' + label + (model ? ' · ' + esc(model) : '') + '</div>';
+          html += '<div class="panel-section-label">' + label + (model ? ' · ' + esc(loopNames[model] || 'Loop') : '') + '</div>';
           if (loop) {
             html += '<video src="' + fileUrl(loop) + '" controls loop style="width:100%;border-radius:6px;max-height:160px;margin-bottom:6px"></video>';
           } else {
@@ -685,7 +620,7 @@
         html += '<p class="hint" style="font-size:12px;margin-bottom:10px">Skip if you already have music in the music/ folder.</p>';
         // Tab bar — Suno tab only shown to operator
         html += '<div style="display:flex;gap:6px;margin-bottom:10px">';
-        html += '<button id="panel-tab-stable" class="btn btn-primary btn-sm" onclick="panelMusicTab(\'stable_audio\')">&#10024; Stable Audio (fal.ai)</button>';
+        html += '<button id="panel-tab-stable" class="btn btn-primary btn-sm" onclick="panelMusicTab(\'stable_audio\')">&#10024; Generate music</button>';
         if (typeof IS_OPERATOR !== 'undefined' && IS_OPERATOR) {
           html += '<button id="panel-tab-suno" class="btn btn-ghost btn-sm" onclick="panelMusicTab(\'suno\')">Suno (Chrome)</button>';
         }
@@ -697,7 +632,7 @@
         html += '<input type="text" id="panel-suno-prompt" value="electronic, ambient, deep, slow, warm, instrumental" style="width:100%"></div>';
         html += '<div class="panel-field"><label>Tracks</label><input type="number" id="panel-track-count" value="18" min="1" max="30" style="width:60px"></div>';
         html += '</div>';
-        html += '<p class="hint" style="font-size:11px;margin:4px 0 8px">fal.ai Stable Audio &bull; ~3 min per track &bull; No Chrome needed</p>';
+        html += '<p class="hint" style="font-size:11px;margin:4px 0 8px">Original instrumental tracks, about 3 minutes each, made for this channel</p>';
         html += '<button class="btn btn-ghost btn-sm" onclick="panelStartMusic(\'' + esc(p.id) + '\',\'stable_audio\')">&#9654; Generate Music</button>';
         html += '</div>';
         // Suno options (hidden by default, operator only)

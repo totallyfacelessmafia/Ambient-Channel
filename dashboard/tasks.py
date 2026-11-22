@@ -23,7 +23,6 @@ import state
 DASHBOARD_DIR    = Path(__file__).parent
 ROOT             = DASHBOARD_DIR.parent
 AUTOMATION_DIR   = ROOT / "UltraFocusZone_Automation"
-MUSIC_DIR        = ROOT / "music"
 OUTPUT_DIR       = ROOT / "images" / "generated"
 VIDEOS_DIR       = ROOT / "Edited Videos"
 
@@ -77,11 +76,16 @@ def _log(pid: str, msg: str) -> None:
 
 def _music_dir(pid: str) -> Path:
     """This project's channel music library (music/<cid>/). Songs are private
-    to the channel that created them — the copyright/tenancy boundary."""
+    to the channel that created them — the copyright/tenancy boundary. There
+    is no shared folder to fall back to: music is never reused across accounts,
+    so a project without a channel has no music at all."""
     import channels as ch
     p = state.get_project(pid) or {}
     cid = p.get("channel_id", "")
-    return ch.music_dir(cid) if cid else MUSIC_DIR
+    if not cid:
+        raise RuntimeError("This project has no channel. Music is private to a channel "
+                           "and never shared, so there is nothing to draw from.")
+    return ch.music_dir(cid)
 
 
 def _record_quality(pid: str, key: str, ok: bool, warning: str | None = None) -> None:
@@ -146,7 +150,8 @@ def _run_step1(pid: str) -> None:
 
         # ── Generate 4 candidate images (model limit) ───────────────────
         _log(pid, "Generating 4 candidate images via fal.ai FLUX Pro…")
-        paths = ga.generate_ai_images(prompt, OUTPUT_DIR, slug, count=4)
+        paths = ga.generate_ai_images(prompt, OUTPUT_DIR, slug, count=4,
+                                      style=ch.image_style(cid))
         state.set_progress(pid, 85)
 
         # Detect the FLUX Ultra→Pro fallback — reduced-resolution candidates
@@ -236,6 +241,13 @@ def _run_step1_select(pid: str, chosen_path: str) -> None:
         bg_path  = OUTPUT_DIR / f"{slug}_background.png"
 
         shutil.copy2(source, raw_path)
+        # The chosen image is spent; its batch-mates stay in the pool.
+        if project.get("channel_id"):
+            try:
+                import image_library as il
+                il.mark_image_used(project["channel_id"], source.name)
+            except Exception as _ile:
+                _log(pid, f"(Image Library update skipped: {_ile})")
 
         state.set_progress(pid, 15)
         _log(pid, "Upscaling selected image to a 4K master (AI detail pass)...")
@@ -372,6 +384,36 @@ LOOP_MODELS = {"kling_v16", "kling_v21", "seedance_lite", "seedance_pro", "hailu
 DEFAULT_LOOP_MODEL = "seedance_lite"
 
 
+def _check_loop(pid: str, slot: str, loop_file: Path) -> dict:
+    """Measure a fresh loop for camera movement and a clean loop point
+    (loop_check), store the verdict in project state as loop_checks[slot],
+    and log it. Never raises: a check that cannot run is recorded with
+    ok=None, which the project page shows as unchecked and autopilot treats
+    as not passed."""
+    import generate_assets as ga
+    import loop_check as lc
+
+    raw = loop_file.with_name(loop_file.stem + "_raw.mp4")
+    try:
+        rep = lc.check_loop(raw, loop_file, crossfade_sec=ga.CROSSFADE_DURATION)
+        verdict = {
+            "ok":      bool(rep["ok"]),
+            "reasons": rep["reasons"],
+            "summary": lc.summary(rep),
+            "camera":  {k: v for k, v in (rep.get("camera") or {}).items() if k != "blend"},
+            "seam":    rep.get("seam"),
+            "drift_pct": rep.get("drift_pct"),
+        }
+        _log(pid, f"Loop check {'passed' if verdict['ok'] else 'FAILED'}: {verdict['summary']}")
+    except Exception as exc:
+        verdict = {"ok": None, "reasons": [f"The loop check could not run: {exc}"],
+                   "summary": f"not checked ({exc})"}
+        _log(pid, f"Loop check could not run: {exc}")
+    verdict["checked_at"] = datetime.now().isoformat(timespec="seconds")
+    state.update_project(pid, loop_checks={slot: verdict})
+    return verdict
+
+
 def _gen_slot(pid: str, slot: str, model: str, bg_path: Path, slug: str) -> bool:
     """
     Generate one loop slot in-place.  Returns True on success.
@@ -384,6 +426,9 @@ def _gen_slot(pid: str, slot: str, model: str, bg_path: Path, slug: str) -> bool
     loop_file = OUTPUT_DIR / f"{slug}_loop_{slot}.mp4"
 
     _log(pid, f"Slot {slot.upper()} — {label}…")
+    # The model's own fixed prompt, as on Lock In and Work Music (owner,
+    # 2026-11-21: restore the original look). The per-image motion planner
+    # (channel_manager.motion_plan, 2026-10-31) is no longer used here.
     try:
         ga.generate_animated_loop_ai(source=bg_path, output=loop_file, model=model)
     except Exception as e:
@@ -391,8 +436,10 @@ def _gen_slot(pid: str, slot: str, model: str, bg_path: Path, slug: str) -> bool
         state.update_project(pid, files={
             f"loop_{slot}":       None,
             f"loop_{slot}_model": model,
-        })
+        }, loop_checks={slot: None})
         return False
+
+    _check_loop(pid, slot, loop_file)
 
     files_update = {
         f"loop_{slot}":       str(loop_file) if loop_file.exists() else None,
@@ -513,6 +560,10 @@ def _run_step2b(pid: str, suno_prompt: str) -> None:
             },
         )
         _log(pid, f"Suno done. {len(outputs)} tracks saved to music/ folder.")
+        _cid = (state.get_project(pid) or {}).get("channel_id", "")
+        if _cid:
+            import music_library as ml
+            ml.scan(_cid, default_source="suno")   # index the new files
 
     except Exception as exc:
         _log(pid, f"ERROR: {exc}")
@@ -540,8 +591,10 @@ def _run_step2b_beatoven(pid: str, prompt: str, count: int) -> None:
 
         saved = 0
         for i in range(1, count + 1):
-            seed = random.randint(1, 999999)
-            out_mp3 = MUSIC_DIR / f"beatoven_{i:02d}_{seed}.mp3"
+            import music_library as ml
+            seed = ml.reserve_seed()
+            _cid = (state.get_project(pid) or {}).get("channel_id", "")
+            out_mp3 = MUSIC_DIR / f"{ml.ethereal_name(_cid)}.mp3"
             _log(pid, f"Track {i}/{count}…")
             try:
                 ga.generate_music_beatoven(
@@ -602,36 +655,80 @@ def start_step2b_beatoven(pid: str, prompt: str, count: int = 18) -> bool:
     return True
 
 
-def _run_step2b_stable_audio(pid: str, prompt: str, count: int) -> None:
-    """Generate `count` ambient tracks via fal.ai Stable Audio (3 min each) and save as MP3s."""
-    import random
+def _generate_stable_tracks(cid: str, prompt: str, count: int, *,
+                            triggered_by: str = "", allowance: str = "video",
+                            pid: str | None = None, on_progress=None) -> int:
+    """Generate `count` Stable Audio tracks into the channel's library.
+
+    Every saved track is recorded in the music library (source, cost, who
+    triggered it, which project, which allowance) and, when there is a
+    project, its cost lands in that project's ledger and its count in the
+    project's music_generated, which the per-video allowance meters.
+    Sequential on purpose: a track takes 12 to 14 s end to end (measured
+    2026-07-17), so twenty take about five minutes. Returns the number saved.
+    """
     import generate_assets as ga
+    import channels as ch
+    import music_library as ml
+
+    mdir = ch.music_dir(cid)
+    saved = 0
+    for i in range(1, count + 1):
+        seed = ml.reserve_seed()          # never reused: no two channels get the same audio
+        name = ml.ethereal_name(cid)      # the stem is shown in the video's Now Playing overlay
+        out_mp3 = mdir / f"{name}.mp3"
+        if pid:
+            _log(pid, f"Track {i}/{count}: {name}…")
+        try:
+            ga.generate_music_stable_audio(
+                output_mp3=out_mp3,
+                prompt=prompt,
+                duration=float(ml.TRACK_SECONDS),
+                seed=seed,
+            )
+        except Exception as e:
+            if pid:
+                _log(pid, f"  Track {i} failed: {e}")
+            else:
+                print(f"[music {cid}] track {i} failed: {e}")
+        else:
+            saved += 1
+            ml.add_generated(cid, out_mp3, source="stable_audio", cost=ml.TRACK_COST_USD,
+                             triggered_by=triggered_by, project_id=pid or "",
+                             allowance=allowance, duration_sec=ml.TRACK_SECONDS, seed=seed)
+            if pid and allowance == "video":
+                p = state.get_project(pid) or {}
+                state.update_project(pid, music_generated=int(p.get("music_generated") or 0) + 1)
+        finally:
+            ml.release_name(cid, name)
+        if on_progress:
+            on_progress(i, count, saved)
+
+    if pid and saved:
+        what = "starter soundtrack tracks" if allowance == "starter" else "fresh Stable Audio tracks"
+        state.add_ledger(pid, "music", f"{saved} {what}", ml.TRACK_COST_USD * saved)
+    return saved
+
+
+def _run_step2b_stable_audio(pid: str, prompt: str, count: int,
+                             triggered_by: str = "") -> None:
+    """Generate `count` tracks via fal.ai Stable Audio into the project's channel library."""
+    import music_library as ml
 
     orig_stdout = sys.stdout
     sys.stdout = _LogCapture(pid, orig_stdout)
     try:
-        _log(pid, f"Stable Audio: generating {count} tracks (~3 min each)...")
+        cid = (state.get_project(pid) or {}).get("channel_id", "") or ""
+        if not cid:
+            raise RuntimeError("This project has no channel; music libraries are per channel.")
+        _log(pid, f"Stable Audio: generating {count} tracks ({ml.TRACK_SECONDS} s each, "
+                  f"about 15 s per track)...")
         _log(pid, f"Style: {prompt}")
-        MUSIC_DIR = _music_dir(pid)
-        MUSIC_DIR.mkdir(parents=True, exist_ok=True)
 
-        saved = 0
-        for i in range(1, count + 1):
-            seed = random.randint(1, 999999)
-            out_mp3 = MUSIC_DIR / f"stable_{i:02d}_{seed}.mp3"
-            _log(pid, f"Track {i}/{count}…")
-            try:
-                ga.generate_music_stable_audio(
-                    output_mp3=out_mp3,
-                    prompt=prompt,
-                    duration=180.0,
-                    seed=seed,
-                )
-                saved += 1
-            except Exception as e:
-                _log(pid, f"  Track {i} failed: {e}")
-            state.set_progress(pid, int(i / count * 100))
-
+        saved = _generate_stable_tracks(
+            cid, prompt, count, triggered_by=triggered_by, allowance="video", pid=pid,
+            on_progress=lambda i, n, _s: state.set_progress(pid, int(i / n * 100)),
+        )
         if saved == 0:
             raise RuntimeError("No tracks were generated. Check fal.ai balance and logs.")
 
@@ -640,7 +737,8 @@ def _run_step2b_stable_audio(pid: str, prompt: str, count: int) -> None:
             task={"running": False, "step_running": None, "error": None,
                   "stable_audio_tracks": saved},
         )
-        _log(pid, f"Stable Audio done. {saved}/{count} tracks (~3 min each) saved to music/ folder.")
+        _log(pid, f"Stable Audio done. {saved}/{count} tracks saved; the channel library "
+                  f"now holds {ml.count(cid)}.")
 
     except Exception as exc:
         _log(pid, f"ERROR: {exc}")
@@ -652,15 +750,65 @@ def _run_step2b_stable_audio(pid: str, prompt: str, count: int) -> None:
         sys.stdout = orig_stdout
 
 
-def start_step2b_stable_audio(pid: str, prompt: str, count: int = 18) -> bool:
+def start_step2b_stable_audio(pid: str, prompt: str, count: int = 18,
+                              triggered_by: str = "") -> bool:
     if is_running(pid):
         return False
     state.update_project(
         pid, status="running",
         task={"running": True, "step_running": "2b_stable_audio", "progress_pct": 0, "log": [], "error": None},
     )
-    t = threading.Thread(target=_run_step2b_stable_audio, args=(pid, prompt, count), daemon=True)
+    t = threading.Thread(target=_run_step2b_stable_audio,
+                         args=(pid, prompt, count, triggered_by), daemon=True)
     _register(pid, t)
+    t.start()
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Starter soundtrack — channel-level music seeding (no project involved)
+# ---------------------------------------------------------------------------
+
+_seed_threads: dict[str, threading.Thread] = {}
+
+
+def music_seed_running(cid: str) -> bool:
+    with _registry_lock:
+        t = _seed_threads.get(cid)
+        return t is not None and t.is_alive()
+
+
+def _run_music_seed(cid: str, prompt: str, count: int, triggered_by: str) -> None:
+    import music_library as ml
+    ml.set_seeding(cid, running=True, total=count, done=0, saved=0, error=None,
+                   started_at=datetime.now().isoformat(timespec="seconds"), finished_at="")
+    try:
+        saved = _generate_stable_tracks(
+            cid, prompt, count, triggered_by=triggered_by, allowance="starter",
+            on_progress=lambda i, n, s: ml.set_seeding(cid, done=i, saved=s),
+        )
+        err = None if saved else "No tracks were generated. Check the fal.ai key and balance."
+        ml.set_seeding(cid, running=False, error=err,
+                       finished_at=datetime.now().isoformat(timespec="seconds"))
+        if ml.starter_remaining(cid) == 0:
+            ml.mark_starter_done(cid)
+    except Exception as exc:
+        ml.set_seeding(cid, running=False, error=str(exc),
+                       finished_at=datetime.now().isoformat(timespec="seconds"))
+
+
+def start_music_seed(cid: str, prompt: str, count: int, triggered_by: str = "") -> bool:
+    """Generate a channel's starter soundtrack in the background. One run per
+    channel at a time; progress lives in music_library.seeding(cid)."""
+    if count <= 0:
+        return False
+    with _registry_lock:
+        t = _seed_threads.get(cid)
+        if t is not None and t.is_alive():
+            return False
+        t = threading.Thread(target=_run_music_seed, args=(cid, prompt, count, triggered_by),
+                             daemon=True, name=f"music-seed-{cid}")
+        _seed_threads[cid] = t
     t.start()
     return True
 
@@ -718,6 +866,124 @@ def _ffmpeg_with_progress(
 # Step 3 — Build 1-hour video
 # ---------------------------------------------------------------------------
 
+def _ensure_tracks(pid: str, cid: str, song_count: int) -> tuple[list[Path], int]:
+    """The channel's tracks for a render, generating any shortfall first.
+
+    Step 3 used to shuffle whatever was in the folder and take up to
+    song_count: a customer with three tracks got a nine-minute "one hour"
+    video with no warning, and an empty library failed deep inside ffmpeg.
+    Now the plan's cap is applied, the missing tracks are generated before
+    the render (starter soundtrack first, then this video's fresh-track
+    allowance), and a render that would still come up short fails with a
+    clear message before any money is spent.
+
+    Returns (files, effective song count).
+    """
+    import time as _time
+    import channels as ch
+    import music_library as ml
+    import tiers
+
+    if not cid:   # no channel, no music: there is no shared folder to fall back to
+        raise RuntimeError("This project has no channel. Music is private to a channel "
+                           "and never shared, so there is nothing to render with.")
+
+    chan  = ch.get_channel(cid) or {}
+    owner = chan.get("owner", "")
+    name  = chan.get("channel_name") or "This channel"
+
+    cap = tiers.music_cap(owner) if owner else None
+    if cap is not None and (song_count <= 0 or song_count > cap):
+        mins = int(round((cap * ml.TRACK_SECONDS - (cap - 1) * ml.CROSSFADE_SEC) / 60))
+        _log(pid, f"{tiers.tier(owner)['label']} plan renders up to {cap} tracks per video "
+                  f"(about {mins} minutes); using {cap}.")
+        song_count = cap
+
+    # A starter soundtrack still generating (kicked off at onboarding) is
+    # about to add tracks: wait for it rather than generating twice.
+    if music_seed_running(cid):
+        _log(pid, "Starter soundtrack is still generating — waiting for it before the render...")
+        waited = 0
+        while music_seed_running(cid) and waited < 1800:
+            _time.sleep(5)
+            waited += 5
+
+    have = ml.usable_files(cid)
+    kept_out = ml.blocked(cid)
+    if kept_out:
+        _log(pid, f"{len(kept_out)} track(s) are kept out of videos (claimed or set aside): "
+                  + ", ".join(Path(n).stem for n in list(kept_out)[:5]) + ("..." if len(kept_out) > 5 else ""))
+    if song_count <= 0:
+        if not have:
+            raise RuntimeError(f"{name} has no music tracks yet. Generate music or add "
+                               f"tracks, then build.")
+        return have, song_count
+
+    short = song_count - len(have)
+    if short <= 0:
+        return have, song_count
+
+    plan = tiers.shortfall_plan(owner, pid, cid, short) if owner else [("video", short)]
+    planned = sum(n for _, n in plan)
+    if planned < short:
+        raise RuntimeError(
+            f"{name} has {len(have)} track(s) but this video needs {song_count}. "
+            f"Your plan allows {planned} more generated track(s) for this video. "
+            f"Lower the song count, add your own tracks, or upgrade for more fresh music.")
+
+    _log(pid, f"Library has {len(have)} track(s); this video needs {song_count}. "
+              f"Generating {short} before the render (about 15 s per track).")
+    prompt = chan.get("music_style") or ""
+    if not prompt:
+        try:
+            import seo_generator as sg
+            prompt = sg.build_music_prompt((state.get_project(pid) or {}).get("title") or "Deep Focus")
+        except Exception:
+            prompt = "ambient, deep, slow, instrumental"
+    for allowance, n in plan:
+        label = ("the channel's starter soundtrack" if allowance == "starter"
+                 else "this video's fresh-track allowance")
+        _log(pid, f"Generating {n} track(s) under {label}...")
+        _generate_stable_tracks(cid, prompt, n, triggered_by=owner, allowance=allowance, pid=pid)
+
+    have = ml.usable_files(cid)
+    if len(have) < song_count:
+        raise RuntimeError(
+            f"{name} has {len(have)} track(s) after generating; this video needs {song_count}. "
+            f"Some tracks failed to generate — check the fal.ai key and balance, then re-run.")
+    return have, song_count
+
+
+def render_space_needed_gb(target_min: int = 0, song_count: int = 18) -> int:
+    """Free disk a render needs, in GB. Measured 2026-10: finished 2-hour
+    videos are 1.9 to 2.3 GB and 1-hour ones 1.5 to 2.1 GB, plus a temporary
+    audio file of about 0.2 GB. About 3.5 GB per hour of video is roughly
+    three times that, with a 4 GB floor. (The first version asked for 8 GB
+    per hour, which refused 2-hour renders with 7.8 GB free.)"""
+    hours = (target_min / 60.0) if target_min > 0 else (max(song_count, 1) * 190 / 3600.0)
+    return max(4, int(-(-3.5 * hours // 1)))
+
+
+def _select_tracks(cid: str, files: list, song_count: int, target_min: int,
+                   crossfade: float) -> list:
+    """Which of the channel's tracks go into this render, in play order.
+
+    Least-used tracks come first, so a library rotates instead of a random
+    shuffle repeating the same songs across videos. With a target length,
+    tracks are added until the crossfaded playlist reaches it; otherwise the
+    first song_count are taken (0 = all). A plan cap, which shows up as a
+    song_count below what the length needs, wins over the length."""
+    import music_library as ml
+    needs = ml.tracks_for(target_min * 60, crossfade=crossfade) if target_min > 0 else 0
+    if target_min > 0 and (song_count <= 0 or song_count >= needs):
+        chosen = ml.pick_for_length(cid, files, target_min * 60, crossfade)
+    else:
+        ordered = ml.least_used_first(cid, files)
+        chosen = ordered[:song_count] if song_count > 0 else ordered
+    random.shuffle(chosen)
+    return chosen
+
+
 def _run_step3(pid: str) -> None:
     import tempfile
 
@@ -749,6 +1015,7 @@ def _run_step3(pid: str) -> None:
         loop_path   = Path(_bg_source)
         song_cfg    = project["song_config"]
         song_count     = int(song_cfg.get("count", 18))
+        target_min     = int(song_cfg.get("target_minutes") or 0)   # 0 = use the track count
         crossfade      = float(song_cfg.get("crossfade_sec", 2.0))
         channel        = song_cfg.get("channel_name", "Ultra Focus Zone")
         overlay_style  = song_cfg.get("overlay_style", "default")   # "default"|"minimal"|"none"
@@ -762,26 +1029,42 @@ def _run_step3(pid: str) -> None:
         # Preflight: a 1-hour 1080p render needs several GB — fail in one
         # second with a clear message, not 79s in with an empty ffmpeg error.
         import shutil as _shutil
+        need_gb = render_space_needed_gb(target_min, song_count)
         free_gb = _shutil.disk_usage(VIDEOS_DIR).free / 1e9
-        if free_gb < 8:
+        if free_gb < need_gb:
             raise RuntimeError(
                 f"Not enough disk space to render: {free_gb:.1f} GB free on "
-                f"{VIDEOS_DIR} — need ~8 GB. Free up space and re-run."
+                f"{VIDEOS_DIR}; a video this long needs about {need_gb} GB. "
+                f"Free up space and re-run."
             )
 
-        # Skip macOS AppleDouble sidecars ("._x.mp3") — invisible in Finder/ls
-        # on external volumes but returned by glob, and not real audio.
-        MUSIC_DIR = _music_dir(pid)   # this channel's private music library
-        mp3_files = [p for p in MUSIC_DIR.glob("*.mp3") if not p.name.startswith("._")]
-        random.shuffle(mp3_files)
-        if song_count > 0:
-            mp3_files = mp3_files[:song_count]
+        # The channel's private library, with any shortfall generated first:
+        # a render never silently comes out shorter than the song count asks.
+        cid = project.get("channel_id", "") or ""
+        import music_library as ml
+        if target_min > 0:
+            # The length is the setting; the count is only the shortfall
+            # guard's estimate of how many tracks that takes.
+            song_count = ml.tracks_for(target_min * 60, crossfade=crossfade)
+        mp3_files, song_count = _ensure_tracks(pid, cid, song_count)
+        mp3_files = _select_tracks(cid, mp3_files, song_count, target_min, crossfade)
+        song_count = len(mp3_files)
+        if target_min > 0:
+            durs = ml.durations(cid, mp3_files)
+            mins = ml.playlist_seconds((durs[p.name] for p in mp3_files), crossfade) / 60
+            _log(pid, f"Target length {target_min} minutes; these {song_count} tracks "
+                      f"run about {mins:.0f} minutes.")
 
-        # Record the actual playlist — SEO chapters must reflect THIS video's
-        # shuffle, not an alphabetical guess at the shared pool.
-        state.update_project(pid, song_config={"songs": [str(p) for p in mp3_files]})
+        # Record the actual playlist: SEO chapters must reflect THIS video's
+        # order, not an alphabetical guess at the channel's library.
+        state.update_project(pid, song_config={"songs": [str(p) for p in mp3_files],
+                                               "count": song_count,
+                                               "target_minutes": target_min})
+        if cid:
+            import music_library as ml
+            ml.record_use(cid, [p.name for p in mp3_files])
 
-        _log(pid, f"Using {len(mp3_files)} tracks from {MUSIC_DIR.name}/")
+        _log(pid, f"Using {len(mp3_files)} tracks from {_music_dir(pid).name}/")
         _log(pid, f"Output: {final_out.name}")
 
         state.set_progress(pid, 5)
@@ -807,9 +1090,10 @@ def _run_step3(pid: str) -> None:
                     bv.generate_panel_png(panel_png_path)
 
             state.set_progress(pid, 50)
-            _log(pid, "Encoding final video (this takes ~10–15 minutes)...")
-
             total_seconds = bv.ffprobe_duration(str(master_audio))
+            est_min = max(5, round(total_seconds / 3600 * 20))     # measured: about 20 min per hour of video here
+            _log(pid, f"Encoding final video ({total_seconds / 60:.0f} minutes of audio; "
+                      f"roughly {est_min} minutes to encode)...")
 
             if hasattr(bv, "build_assemble_cmd"):
                 ffmpeg_cmd = bv.build_assemble_cmd(
@@ -1104,7 +1388,10 @@ def _run_step4_upload(pid: str) -> None:
         def _progress_cb(sent, total):
             if total and total > 0:
                 pct = int(5 + 90 * sent / total)
-                state.set_progress(pid, min(pct, 95))
+                try:
+                    state.set_progress(pid, min(pct, 95))
+                except Exception:
+                    pass    # a progress bar is not worth an upload: one failed save once aborted an upload midway
 
         for _i, _t in enumerate(tags):
             _bad = [c for c in str(_t) if c in '<>"&' or ord(c) > 127]
@@ -1211,7 +1498,8 @@ def _run_library_generate(cid: str, prompt: str, count: int) -> None:
                      "warm ambient lighting, cinematic architectural photography, ultra realistic"
 
         slug = f"lib_{int(_time.time())}"
-        paths = ga.generate_ai_images(prompt, OUTPUT_DIR, slug, count=count)
+        paths = ga.generate_ai_images(prompt, OUTPUT_DIR, slug, count=count,
+                                      style=ch.image_style(cid))
         il.add_batch(cid, prompt, paths)
 
     except Exception as exc:

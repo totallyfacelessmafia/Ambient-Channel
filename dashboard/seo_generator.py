@@ -31,7 +31,6 @@ from pydantic import BaseModel, Field
 
 DASHBOARD_DIR = Path(__file__).parent
 ROOT          = DASHBOARD_DIR.parent
-MUSIC_DIR     = ROOT / "music"
 
 SEO_MODEL = os.environ.get("SEO_MODEL", "claude-opus-5")
 
@@ -64,8 +63,8 @@ class SeoDraft(BaseModel):
 SYSTEM_PROMPT = """You are the YouTube SEO strategist for an ambient / focus-music channel. You write the title, description and tags for one new long-form video, and you write them from evidence, never from a template.
 
 You receive a JSON evidence pack:
-- channel: who this channel is (niche, music style, vibe).
-- this_video: the scene name, the image prompt the visuals were generated from, the length in minutes and the track count.
+- channel: who this channel is (niche, music style, vibe) and its standing title_rules: lead (a phrase every title must open with, word for word), no_year (never put a calendar year in the title) and pattern (the shape of the title, for example "{lead} | {scene} | {description} ({length})", where {scene} is this_video.scene_name, the words shown on the thumbnail, {description} is three to six words naming the setting, and {length} is this_video.length_label). When title_rules are set they override the patterns you see in the evidence: follow them for the title and for both alternatives, and keep everything else (search phrase, promise, honesty) inside that shape.
+- this_video: the scene name, the series it belongs to (may be empty), the image prompt the visuals were generated from, image_shows (when set, what the finished picture really shows; it is the truth, and weather, time of day or features in image_prompt that it does not mention are not in the video), the length in minutes, the exact wording for that length when a title states it (length_label, for example "2 Hours"), the track count, and fixed_title: when it is set, the owner has already decided the title. Return fixed_title unchanged as the title and write the alternatives, description, hashtags and tags to match it.
 - own_channel: the channel's best and most recent titles with views.
 - reference_channels: competitor channels chosen by the operator. Each has its median views and its top titles with x_median (views divided by that channel's median, so 3.0 is a breakout for that channel), duration in minutes and public tags.
 - outliers_across_channels: the biggest breakouts among them.
@@ -79,10 +78,10 @@ How to work:
 3. Write the description and the tags from the same evidence.
 
 Hard rules (YouTube limits and honesty):
-- title: at most 100 characters. The primary search phrase and the core promise sit inside the first 55 characters (mobile truncation). At most one emoji. No ALL-CAPS words. No clickbait. Do not copy a competitor title; say it in this channel's voice.
+- title: at most 100 characters. The primary search phrase and the core promise sit inside the first 55 characters (mobile truncation). At most one emoji. No ALL-CAPS words. No clickbait. Do not copy a competitor title; say it in this channel's voice. When the title states the length, use this_video.length_label word for word; never state a length the video does not have.
 - Never claim anything about medical or psychological conditions or diagnoses (ADHD, anxiety, depression, autism, insomnia treatment and the like) unless channel.niche explicitly names that audience. Never claim audio technology that channel.music_style does not state (binaural beats, 40 Hz, alpha or theta waves, isochronic tones, 432 Hz, solfeggio).
 - alt_titles: exactly two alternatives with a different angle each, same rules.
-- description_body: 200 to 320 words, second person. The first 125 characters must carry the primary search phrase naturally, because they become the search snippet. Say what the listener will hear, based on channel.music_style, and what it is for, using the use cases the evidence shows viewers search for. End with a short call to action (subscribe, save to a playlist). Do not include chapters, timestamps, hashtags, links or an AI disclosure; the app appends those.
+- description_body: 200 to 320 words, second person. The first sentence carries the primary search phrase naturally, inside the first 125 characters, because they become the search snippet. The second sentence asks the viewer to subscribe so they do not miss the next mix in this series. Say what the listener will hear, based on channel.music_style, and what it is for, using the use cases the evidence shows viewers search for. End with a short call to action (subscribe, save to a playlist). Do not include chapters, timestamps, hashtags, links or an AI disclosure; the app appends those.
 - hashtags: exactly three, each starting with '#', drawn from the evidence phrases.
 - tags: 15 to 25 tags, lowercase, no '#', each at most 30 characters, total under 480 characters. Mix broad niche phrases, the exact search phrases from the evidence, competitor tags that fit this video, and the channel name. No duplicates.
 - rationale: one or two sentences for the channel owner, naming the specific evidence (phrases, patterns, breakouts) that decided the title.
@@ -327,9 +326,48 @@ def _clean_hashtags(tags: list) -> list:
     return out[:3]
 
 
+_YEAR = re.compile(r"\s*[\(\[]?\b(?:19|20)\d\d\b[\)\]]?")
+_LENGTH = re.compile(r"\s*\(?\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|minutes?|mins?)\b\)?", re.I)
+_SEPS = " \t|~•·:;,-\u2013\u2014"
+
+
+def _apply_title_rules(title: str, rules: dict, length_label: str = "") -> str:
+    """Hold a title to the channel's standing rules after the writer is done:
+    no calendar year when the channel bans it, the lead phrase first, and
+    the length stated with the exact label. The writer is told the same
+    rules; this is the backstop, so a slip never reaches YouTube."""
+    t = " ".join((title or "").split())
+    if not t:
+        return t
+    if rules.get("no_year"):
+        t = _YEAR.sub("", t)
+    if length_label:
+        # A stated length must be the real one. Only the pattern adds one
+        # that the writer left out; other channels may title without it.
+        want = f"({length_label})"
+        if want.lower() not in t.lower():
+            if _LENGTH.search(t):
+                t = _LENGTH.sub(f" {want}", t, count=1)
+            elif "{length}" in (rules.get("pattern") or ""):
+                t = f"{t} {want}"
+    t = re.sub(r"\s+", " ", t).strip(_SEPS)
+    t = re.sub(r"(?:\s*[|~•·]\s*){2,}", lambda m: f" {m.group(0).strip()[0]} ", t)   # a separator doubled by a removal
+    lead = (rules.get("lead") or "").strip()
+    if lead:
+        if not t.lower().startswith(lead.lower()):
+            t = f"{lead} | {t}"
+        else:
+            t = lead + t[len(lead):]                          # the channel's own casing
+    return " ".join(t.split())
+
+
 def assemble(draft: SeoDraft, project: dict, profile: dict) -> dict:
-    candidates = [draft.title] + list(draft.alt_titles or [])
-    titles = [_fit_title(t) for t in candidates if t and t.strip()]
+    import seo_research as sr
+    rules = sr.title_rules(profile, project)
+    label = sr._length_label(sr._video_minutes(project))
+    fixed = " ".join(str((project.get("plan") or {}).get("title") or "").split())
+    candidates = ([fixed] if fixed else []) + [draft.title] + list(draft.alt_titles or [])
+    titles = [_fit_title(_apply_title_rules(t, rules, label)) for t in candidates if t and t.strip()]
     title  = titles[0] if titles else (project.get("title") or "Focus Music")
     alts   = [t for t in titles[1:] if t and t != title][:2]
 
@@ -364,8 +402,8 @@ def _chapters(project: dict) -> str:
         # project's own channel music dir, never the shared global one.
         import channels as _ch
         cid   = project.get("channel_id", "")
-        mdir  = _ch.music_dir(cid) if cid else MUSIC_DIR
-        mp3s  = sorted(p for p in mdir.glob("*.mp3") if not p.name.startswith("._"))
+        mdir  = _ch.music_dir(cid) if cid else None   # no shared folder: music is never cross-account
+        mp3s  = sorted(p for p in mdir.glob("*.mp3") if not p.name.startswith("._")) if mdir else []
         count = (project.get("song_config") or {}).get("count", 18)
         if count and count > 0:
             mp3s = mp3s[:count]

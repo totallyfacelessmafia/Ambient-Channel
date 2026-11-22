@@ -6,12 +6,46 @@ import json
 import os
 import time
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 _PROJECTS_FILE = Path(__file__).parent / "projects.json"
-_lock = threading.Lock()
+
+
+class _StoreLock:
+    """The thread lock plus an exclusive lock on a file next to the store, so
+    a second process (a script, a second server) cannot interleave its
+    read-modify-write with ours and lose an update. Without fcntl (Windows)
+    only the thread lock applies."""
+
+    def __init__(self):
+        self._thread = threading.Lock()
+        self._fh = None
+
+    def __enter__(self):
+        self._thread.acquire()
+        try:
+            import fcntl
+            self._fh = open(_PROJECTS_FILE.with_suffix(".lock"), "a")
+            fcntl.flock(self._fh, fcntl.LOCK_EX)
+        except ImportError:
+            self._fh = None
+        except Exception:
+            self._thread.release()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        if self._fh is not None:
+            import fcntl
+            fcntl.flock(self._fh, fcntl.LOCK_UN)
+            self._fh.close()
+            self._fh = None
+        self._thread.release()
+
+
+_lock = _StoreLock()
 
 
 def _empty_store() -> dict:
@@ -28,7 +62,9 @@ def _load_raw() -> dict:
 
 
 def _save_raw(data: dict) -> None:
-    tmp = _PROJECTS_FILE.with_suffix(".tmp")
+    # One temp file per writer: a shared name let one process's replace
+    # remove the file another was about to move into place.
+    tmp = _PROJECTS_FILE.with_name(f"{_PROJECTS_FILE.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     # On Windows, antivirus can briefly lock the file causing WinError 5 (Access Denied).
     # Retry up to 5 times with a short sleep before giving up.
@@ -162,6 +198,29 @@ def update_project(pid: str, **kwargs) -> dict | None:
         project["updated_at"] = datetime.now().isoformat(timespec="seconds")
         _save_raw(data)
     return project
+
+
+def add_ledger(pid: str, stage: str, detail: str, cost: float) -> None:
+    """Append one usage/cost entry to the project's ledger and refresh its
+    total. The one writer for every path that spends money (autopilot stages,
+    the project page's Generate Music button, the shortfall guard before a
+    render), so billing has a single record to read."""
+    with _lock:
+        data = _load_raw()
+        project = data["projects"].get(pid)
+        if project is None:
+            return
+        ledger = list(project.get("ledger") or [])
+        ledger.append({
+            "stage":    stage,
+            "detail":   detail,
+            "est_cost": round(float(cost), 2),
+            "at":       datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        })
+        project["ledger"] = ledger
+        project["ledger_total"] = round(sum(e.get("est_cost", 0) for e in ledger), 2)
+        project["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        _save_raw(data)
 
 
 def append_log(pid: str, line: str) -> None:

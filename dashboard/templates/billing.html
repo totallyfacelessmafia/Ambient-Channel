@@ -33,7 +33,7 @@
       <ul class="bill-feats">
         <li>{{ t.videos_per_month }} videos / month</li>
         <li>{% if t.max_channels is none %}Unlimited channels{% else %}{{ t.max_channels }} channel{{ 's' if t.max_channels != 1 else '' }}{% endif %}</li>
-        <li>{{ t.loop_models|length }} video model{{ 's' if t.loop_models|length != 1 else '' }}{% if 'seedance_pro' in t.loop_models %} · incl. Seedance Pro 1080p{% endif %}</li>
+        <li>{{ t.loop_models|length }} loop style{{ 's' if t.loop_models|length != 1 else '' }}{% if 'seedance_pro' in t.loop_models %} · incl. Premium full HD loops{% endif %}</li>
         <li>{% if t.can_publish %}Publishes to YouTube{% else %}Draft only (no publish){% endif %}</li>
       </ul>
       {% if quota.plan == plan %}

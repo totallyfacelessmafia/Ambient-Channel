@@ -2,143 +2,116 @@
 {% block title %}AmbiHub{% endblock %}
 
 {% block content %}
-<div class="home-view">
+<div class="cine">
 
   {% if request.args.get('err') %}
-  <div class="hv-errbar glass">{{ request.args.get('err') }}</div>
+  <div class="hv-errbar">{{ request.args.get('err') }}</div>
   {% endif %}
 
-  <!-- ── Concept overview: Autopilot hero + status stack ──────────────────── -->
-  <div class="home-grid">
-    <main class="home-main">
-      <section class="hv-designer glass">
-        <h1>Autopilot</h1>
-        <p class="hv-sub">Every step below runs itself. You only see the finished video, waiting for your OK.</p>
-
-        <div class="hv-flow">
-          <div class="hv-node"><div class="hv-k">01 · Scene</div><div class="hv-t">4K Master</div>
-            <div class="hv-d">FLUX Ultra image, Clarity upscale, thumbnail</div></div>
-          <div class="hv-link"></div>
-          <div class="hv-node"><div class="hv-k">02 · Loop</div><div class="hv-t">Cinematic Dusk</div>
-            <div class="hv-d">Locked camera, barely-there motion</div></div>
-          <div class="hv-link"></div>
-          <div class="hv-node"><div class="hv-k">03 · Music</div><div class="hv-t">5 Fresh Tracks</div>
-            <div class="hv-d">Stable Audio + your library pool</div></div>
-          <div class="hv-link"></div>
-          <div class="hv-node"><div class="hv-k">04 · Build</div><div class="hv-t">1-Hour Render</div>
-            <div class="hv-d">Now Playing overlay, chapters, SEO</div></div>
-          <div class="hv-link"></div>
-          <div class="hv-node"><div class="hv-k">05 · Publish</div><div class="hv-t">Private First</div>
-            <div class="hv-d">Goes live at your slot unless you veto</div></div>
-        </div>
-        <p class="hv-flow-note">Uploads go private with a scheduled time.
-          <b>Nothing publishes without your OK.</b></p>
-
-        <div class="hv-cta-row">
-          <button class="hv-cta" id="run-autopilot-btn" onclick="runNewAutopilot(this)">Run Autopilot</button>
-          <span class="hv-cost">est. <b>$1.54</b> per video · ~40 min hands-free · uses AI credits</span>
-        </div>
-      </section>
-
-      {% if recent_projects %}
-      <div class="hv-strip">
-        {% for p in recent_projects %}
-        <a class="hv-proj glass" href="/project/{{ p.id }}">
-          <div class="hv-thumb"{% if p.thumbnail %} style="background-image:url('/files/{{ p.thumbnail }}')"{% endif %}></div>
-          <div><div class="hv-pt">{{ p.title }}</div><div class="hv-ps">{{ p.status_label }}</div></div>
-        </a>
-        {% endfor %}
+  <!-- Hero: the video that needs you, else the next one to go live -->
+  {% if hero %}
+  <section class="cine-hero" aria-label="Next upload"
+    {% if hero.thumb %}style="background-image:url('/files/{{ hero.thumb }}')"{% endif %}>
+    <div class="cine-hero-inner">
+      <div class="cine-card">
+        <div class="cine-kicker{% if hero.held %} hold{% endif %}">{% if hero.held %}On hold{% else %}Next upload{% endif %}{% if hero.day %} · {{ hero.day }}{% endif %}</div>
+        <div class="cine-title">{{ hero.title }}</div>
+        <div class="cine-sub">{% if hero.held %}{{ hero.reason }}{% else %}{{ hero.state }}{% endif %}</div>
       </div>
-      {% endif %}
-    </main>
+      <div class="cine-actions">
+        <a class="cine-btn {% if hero.held %}ghost{% else %}main{% endif %}" href="/project/{{ hero.id }}">{% if hero.held %}Review{% else %}Open{% endif %}</a>
+        {% if hero.held %}<button class="cine-btn main" onclick="releaseFromHome('{{ hero.id }}', this)">Release</button>{% endif %}
+      </div>
+    </div>
+  </section>
+  {% else %}
+  <section class="cine-hero empty" aria-label="Next upload">
+    <div class="cine-hero-inner">
+      <div class="cine-card">
+        <div class="cine-kicker">Nothing scheduled</div>
+        <div class="cine-title">{{ channel_name }}</div>
+        <div class="cine-sub">Turn on a weekly schedule, or make one video now.</div>
+      </div>
+      <div class="cine-actions">
+        <a class="cine-btn ghost" href="{{ url_for('schedule_page') }}">Set a schedule</a>
+        <button class="cine-btn main" id="run-autopilot-btn" onclick="runNewAutopilot(this)">Make a video</button>
+      </div>
+    </div>
+  </section>
+  {% endif %}
 
-    <aside class="hv-stack">
-      {% if awaiting %}
-      <div class="hv-card glass hv-veto">
-        <h2>Awaiting Your OK</h2>
+  <div class="cine-body">
+    <!-- One line of numbers instead of four cards -->
+    <div class="cine-stats">
+      <span class="name">{{ channel_name }}</span>
+      <span>Autopilot {% if schedule.enabled %}<span class="on">on</span>{% if schedule.days %} · {{ schedule.days }}{% endif %}{% else %}<a href="{{ url_for('schedule_page') }}" class="off">off</a>{% endif %}</span>
+      <span><b>{% if usage.unlimited %}{{ usage.count }}{% else %}{{ usage.count }} of {{ usage.target }}{% endif %}</b> videos this month</span>
+      <span><b>{{ usage.published }}</b> published</span>
+      {% if usage.avg_cost and g.sees_vendors %}<span><b>${{ usage.avg_cost }}</b> per video</span>{% endif %}
+    </div>
+
+    {% if awaiting %}
+    <section aria-label="Waiting for your OK">
+      <div class="cine-sec-head"><h2>Waiting for your OK</h2></div>
+      <div class="cine-grid">
         {% for a in awaiting %}
-        <div class="hv-await{% if not loop.first %} hv-await-sep{% endif %}" id="await-{{ a.id }}">
-          <div class="hv-vt">{{ a.title }}</div>
-          <div class="hv-vd">Uploaded private · goes live <span class="js-utc-local" data-utc="{{ a.publish_at }}">{{ a.publish_at[:10] }}</span> unless you cancel.</div>
-          <div class="hv-actions">
-            <a class="hv-sm ok" href="/project/{{ a.id }}">Review &amp; Preview</a>
-            <button class="hv-sm no" onclick="vetoVideo('{{ a.id }}', this)">Keep Private</button>
+        <div class="cine-tile" id="await-{{ a.id }}">
+          <a href="/project/{{ a.id }}"><div class="cine-thumb"{% if a.thumbnail %} style="background-image:url('/files/{{ a.thumbnail }}')"{% endif %}></div></a>
+          <div class="cine-tile-title"><span>{{ a.title }}</span></div>
+          <div class="cine-tile-sub hv-vd">Goes live <span class="js-utc-local" data-utc="{{ a.publish_at }}">{{ a.publish_at[:10] }}</span></div>
+          <div class="hv-actions" style="margin-top:8px">
+            <a class="hv-sm ok" href="/project/{{ a.id }}">Preview</a>
+            <button class="hv-sm no" onclick="vetoVideo('{{ a.id }}', this)">Keep private</button>
           </div>
         </div>
         {% endfor %}
       </div>
-      {% endif %}
+    </section>
+    {% endif %}
 
-      <div class="hv-card glass">
-        <h2>This Week</h2>
-        {% if this_week %}
-        <div class="hv-rows">
-          {% for w in this_week %}
-          <div class="hv-row" onclick="openPanel('{{ w.id }}')">
-            <span class="hv-day">{{ w.date[5:] }}</span>
-            <span class="hv-what">{{ w.title }}</span>
-            <span class="hv-pill {{ w.state }}">{{ {'live':'Live','scheduled':'Scheduled','rendering':'Rendering','queued':'Queued','error':'Error'}[w.state] }}</span>
-          </div>
-          {% endfor %}
-        </div>
-        {% else %}
-        <p class="hv-empty">Nothing scheduled this week. Use the scheduler below to plan a cadence.</p>
-        {% endif %}
-      </div>
-
-      <div class="hv-card glass">
-        <h2>{{ usage.plan_label }} Plan · {{ month_name }}</h2>
-        <div class="hv-meter">
-          <div class="hv-m-top"><span>Videos this month</span>
-            <b>{% if usage.unlimited %}{{ usage.count }} · unlimited{% else %}{{ usage.count }} of {{ usage.target }}{% endif %}</b></div>
-          {% if not usage.unlimited %}
-          <div class="hv-bar"><i style="width:{{ (100 * usage.count / usage.target)|round(0, 'floor') if usage.target else 0 }}%"></i></div>
-          {% endif %}
-        </div>
-        <div class="hv-ledger">
-          {% if usage.avg_cost %}<div class="hv-lrow"><span>Avg cost per video</span><b>${{ usage.avg_cost }}</b></div>{% endif %}
-          <div class="hv-lrow"><span>Published all-time</span><b>{{ usage.published }}</b></div>
-          <div class="hv-lrow"><span>Total projects</span><b>{{ stats.total }}</b></div>
-        </div>
-      </div>
-    </aside>
-  </div>
-
-  <!-- ── Working tools (manual flow) ──────────────────────────────────────── -->
-  <div class="tools-row">
-    <section class="control-center">
-      <div class="cc-title">Content Scheduler</div>
-      <div class="cc-controls">
-        <div class="cc-group">
-          <label>Publish Days</label>
-          <div class="cc-day-toggles">
-            <button class="cc-day-btn" onclick="ccToggleDay('monday', this)" title="Monday">M</button>
-            <button class="cc-day-btn" onclick="ccToggleDay('tuesday', this)" title="Tuesday">T</button>
-            <button class="cc-day-btn" onclick="ccToggleDay('wednesday', this)" title="Wednesday">W</button>
-            <button class="cc-day-btn" onclick="ccToggleDay('thursday', this)" title="Thursday">T</button>
-            <button class="cc-day-btn" onclick="ccToggleDay('friday', this)" title="Friday">F</button>
-            <button class="cc-day-btn" onclick="ccToggleDay('saturday', this)" title="Saturday">S</button>
-            <button class="cc-day-btn" onclick="ccToggleDay('sunday', this)" title="Sunday">S</button>
-          </div>
-        </div>
-        <div class="cc-row2">
-          <div class="cc-group">
-            <label>Schedule For</label>
-            <div class="cc-tab-group">
-              <button class="cc-tab active" onclick="ccSetMonths(1, this)">1 Mo</button>
-              <button class="cc-tab" onclick="ccSetMonths(2, this)">2 Mo</button>
-              <button class="cc-tab" onclick="ccSetMonths(3, this)">3 Mo</button>
-            </div>
-          </div>
-          <div class="cc-group">
-            <label>Will Create</label>
-            <div class="cc-preview-count" id="cc-count">0</div>
-          </div>
-          <button class="btn btn-primary btn-sm" onclick="ccCreateSchedule()" style="align-self:flex-end;white-space:nowrap">Create</button>
+    <section aria-label="Coming up">
+      <div class="cine-sec-head"><h2>Coming up</h2><a href="{{ url_for('schedule_page') }}">{% if schedule.enabled %}Change schedule{% else %}Set a weekly schedule{% endif %}</a></div>
+      {% if schedule.enabled %}<p class="cine-tile-sub" style="margin:-6px 0 14px">{{ schedule.count }} video{{ 's' if schedule.count != 1 else '' }} a week: {{ schedule.days }} at {{ schedule.time }}.{% if schedule.next %} Next video goes live <span data-slot="{{ schedule.next }}" class="sched-summary-slot">{{ schedule.next }}</span>.{% endif %}</p>{% else %}<p class="cine-tile-sub" style="margin:-6px 0 14px">Autopilot is off. Nothing is made or published automatically.</p>{% endif %}
+      <div class="cine-grid">
+        {% for c in coming_up %}
+        <button class="cine-tile" onclick="openPanel('{{ c.id }}')">
+          <div class="cine-thumb{% if not c.thumb %} blank{% endif %}"{% if c.thumb %} style="background-image:url('/files/{{ c.thumb }}')"{% endif %}>{% if not c.thumb %}Not started{% endif %}</div>
+          <div class="cine-tile-title"><span>{{ c.day }}</span><span class="chip chip-{{ c.kind }}">{{ c.label }}</span></div>
+          {% if c.title %}<div class="cine-tile-sub">{{ c.title }}</div>{% endif %}
+        </button>
+        {% endfor %}
+        <div class="cine-tile">
+          <button class="cine-new" onclick="newVideo(this)">New video</button>
+          <div class="cine-tile-sub" style="margin-top:10px">{% if schedule.enabled %}Or let autopilot add the next one{% else %}Or <a href="{{ url_for('schedule_page') }}">turn on autopilot</a>{% endif %}</div>
         </div>
       </div>
     </section>
 
+    {% if recent_uploads %}
+    <section aria-label="Recent uploads">
+      <div class="cine-sec-head"><h2>Recent uploads</h2><a href="{{ url_for('my_videos') }}">See all</a></div>
+      <div class="cine-grid">
+        {% for r in recent_uploads %}
+        <a class="cine-tile" href="/project/{{ r.id }}">
+          <div class="cine-thumb"{% if r.thumb %} style="background-image:url('/files/{{ r.thumb }}')"{% endif %}></div>
+          <div class="cine-tile-title"><span>{{ r.title }}</span></div>
+          {% if r.day %}<div class="cine-tile-sub">{{ r.day }}</div>{% endif %}
+        </a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- The manual tools stay, folded away -->
+    <details class="cine-more">
+      <summary>More tools: run autopilot now, batch generator, pipeline, calendar</summary>
+      <div class="cine-more-body">
+        {% if hero %}
+        <div class="hv-cta-row" style="margin:0">
+          <button class="hv-cta" id="run-autopilot-btn" onclick="runNewAutopilot(this)">Run autopilot on a new video</button>
+          <span class="hv-cost">About 40 minutes, uses 1 video from your plan</span>
+        </div>
+        {% endif %}
     <section class="generator-shell">
       <div class="sidebar-section-header"><h3>The Generator</h3></div>
       <div class="generator-grid">
@@ -155,8 +128,6 @@
         <button class="btn btn-primary btn-sm generator-cta" onclick="createBatchFromGenerator()">Generate</button>
       </div>
     </section>
-  </div>
-
   <!-- Pipeline cards -->
   <section class="pipeline-cards-section">
     <div class="pipeline-section-header">
@@ -233,11 +204,25 @@
     </div>
   </section>
 
+      </div>
+    </details>
+  </div>
+
   <div id="list-view" class="list-view hidden"></div>
 </div>
 {% endblock %}
 
 {% block scripts %}
+<script>
+  (function () {
+    var el = document.querySelector('.sched-summary-slot');
+    if (!el) return;
+    try {
+      el.textContent = new Date(el.dataset.slot).toLocaleString('en-US', { timeZone: {{ (schedule.zone_id or 'UTC')|tojson }},
+        weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    } catch (e) {}
+  })();
+</script>
 <script>
 var ALL_PROJECTS          = {{ projects_data|tojson }};
 var IS_OPERATOR           = {{ g.is_operator | tojson }};
@@ -262,6 +247,17 @@ function runNewAutopilot(btn) {
     });
 }
 
+function releaseFromHome(pid, btn) {
+  if (!confirm('Release this video?\n\nThe manager\'s concerns are set aside and the run continues to a private, scheduled upload. This spends AI credits.')) return;
+  btn.disabled = true; btn.textContent = 'Releasing…';
+  fetch('/project/' + pid + '/manager/release', { method: 'POST' })
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if (j.ok) { location.href = '/project/' + pid; }
+      else { alert(j.error || 'Could not release.'); btn.disabled = false; btn.textContent = 'Release'; }
+    });
+}
+
 function vetoVideo(pid, btn) {
   if (!confirm('Keep this video private?\n\nIt will NOT go live at the scheduled time. It stays on your channel as a private draft, so nothing is lost — you can reschedule it later from the project page.')) return;
   btn.disabled = true; btn.textContent = 'Cancelling…';
@@ -270,7 +266,7 @@ function vetoVideo(pid, btn) {
     .then(function(j){
       if (j.ok) {
         var row = document.getElementById('await-' + pid);
-        if (row) { row.querySelector('.hv-vd').textContent = 'Kept private — will not go live.'; row.querySelector('.hv-actions').remove(); }
+        if (row) { row.querySelector('.hv-vd').textContent = 'Kept private — will not go live.'; var a = row.querySelector('.hv-actions'); if (a) a.remove(); }
       } else { alert(j.error || 'Could not cancel.'); btn.disabled = false; btn.textContent = 'Keep Private'; }
     });
 }

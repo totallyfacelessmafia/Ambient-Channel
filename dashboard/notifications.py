@@ -80,9 +80,35 @@ def send(to: str, subject: str, html: str, text: str = "") -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def _desktop_notify(subject: str, text: str) -> dict:
+    """A macOS desktop notification: the stand-in for email when the dashboard
+    runs on the owner's own Mac and no mail server is set up. Does nothing on
+    other systems (a hosted server has no desktop to notify)."""
+    import subprocess
+    import sys
+    if sys.platform != "darwin":
+        return {"ok": False, "error": "Email not configured."}
+    try:
+        script = (f"display notification {json.dumps(text[:240])} "
+                  f"with title \"AmbiHub\" subtitle {json.dumps(subject[:90])}")
+        done = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        if done.returncode != 0:
+            return {"ok": False, "error": "Desktop notification failed."}
+        return {"ok": True, "error": None, "via": "desktop"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def _deliver(to: str, subject: str, html: str, text: str) -> dict:
+    """Email when it is set up, otherwise a desktop notification."""
+    if is_configured():
+        return send(to, subject, html, text=text)
+    return _desktop_notify(subject, text)
+
+
 # ---------------------------------------------------------------------------
 # High-level triggers (called from autopilot / upload). Each resolves the
-# channel owner from the project and is a safe no-op if unconfigured.
+# channel owner from the project and never raises.
 # ---------------------------------------------------------------------------
 
 def _owner_and_title(pid: str):
@@ -100,26 +126,82 @@ def _shell(title: str, body_html: str) -> str:
             f'&#9889; AmbiHub</div>{body_html}</div>')
 
 
+def _local_time(utc_iso: str, schedule: dict) -> str:
+    """A UTC publish instant written in the channel schedule's time zone,
+    e.g. 'Fri Oct 3, 6:00 AM (America/Los_Angeles)'. Falls back to the raw
+    string when the channel has no time zone saved."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    try:
+        dt = datetime.fromisoformat(utc_iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        zone = schedule.get("timezone") or ""
+        local = dt.astimezone(ZoneInfo(zone))
+        hour = local.hour % 12 or 12
+        return (f"{local:%a %b} {local.day}, {hour}:{local:%M} "
+                f"{'AM' if local.hour < 12 else 'PM'} ({zone})")
+    except Exception:
+        return utc_iso
+
+
 def notify_scheduled(pid: str) -> dict:
     """A video was uploaded private and scheduled — tell the owner to review
     it before it goes live (the veto window)."""
     owner, title, p = _owner_and_title(pid)
     if not owner:
         return {"ok": False, "error": "No owner."}
-    pub = (p.get("youtube") or {}).get("scheduled_publish_at", "")
+    pub = _local_time((p.get("youtube") or {}).get("scheduled_publish_at", ""),
+                      (ch.get_channel(p.get("channel_id", "")) or {}).get("autopilot") or {})
     link = f"{_base_url()}/project/{pid}"
+    import branding
+    notes = [branding.text_for(owner, w.split("] ", 1)[-1])
+             for w in ((p.get("quality") or {}).get("warnings") or [])]
+    notes_html = ""
+    if notes:
+        notes_html = ('<p style="color:#e8a85c;font-size:14px;margin-bottom:4px">'
+                      'Worth a look before it goes live:</p>'
+                      '<ul style="color:#e8a85c;font-size:14px;margin-top:0">'
+                      + "".join(f"<li>{n}</li>" for n in notes) + "</ul>")
     body = _shell(title, (
         f'<p style="font-size:15px"><b>{title}</b> is ready and scheduled to go '
         f'live{(" on " + pub) if pub else ""}.</p>'
         f'<p style="color:#93a5ce;font-size:14px">It is uploaded as <b>private</b> '
         f'and will publish automatically at that time. Review it first, or keep it '
-        f'private if you would rather not.</p>'
+        f'private if you would rather not. This is also the moment to check YouTube '
+        f'Studio for a copyright claim on the music; AmbiHub cannot see those.</p>'
+        f'{notes_html}'
         f'<p style="margin-top:18px"><a href="{link}" style="background:#4d82ff;'
         f'color:#fff;text-decoration:none;padding:11px 22px;border-radius:8px;'
         f'font-weight:600">Review &amp; preview</a></p>'))
-    return send(owner, f"Review before it goes live: {title}", body,
-                text=f"{title} is scheduled to go live{(' on ' + pub) if pub else ''}. "
-                     f"Review it: {link}")
+    return _deliver(owner, f"Review before it goes live: {title}", body,
+                    text=f"{title} is scheduled to go live{(' on ' + pub) if pub else ''}. "
+                         + (("Notes: " + "; ".join(notes) + ". ") if notes else "")
+                         + f"Review it: {link}")
+
+
+def notify_held(pid: str, gate: str, reasons: list) -> dict:
+    """The channel manager stopped a video before upload: say why, and that
+    nothing goes to YouTube until it is fixed or released."""
+    owner, title, p = _owner_and_title(pid)
+    if not owner:
+        return {"ok": False, "error": "No owner."}
+    import branding
+    reasons = [branding.text_for(owner, r) for r in reasons]
+    link = f"{_base_url()}/project/{pid}"
+    stage = "before the video was made" if gate == "image" else "before upload"
+    body = _shell(title, (
+        f'<p style="font-size:15px"><b>{title}</b> is on hold. The channel manager '
+        f'checked it {stage} and found problems it could not fix on its own:</p>'
+        '<ul style="color:#e8a85c;font-size:14px">'
+        + "".join(f"<li>{r}</li>" for r in reasons) + "</ul>"
+        f'<p style="color:#93a5ce;font-size:14px">Nothing has been uploaded. Fix it on the '
+        f'project page, or release it there if it is fine as it is.</p>'
+        f'<p style="margin-top:18px"><a href="{link}" style="background:#4d82ff;'
+        f'color:#fff;text-decoration:none;padding:11px 22px;border-radius:8px;'
+        f'font-weight:600">Open the project</a></p>'))
+    return _deliver(owner, f"On hold: {title}", body,
+                    text=f"{title} is on hold ({stage}): " + "; ".join(reasons) + f". Open: {link}")
 
 
 def notify_failed(pid: str, reason: str) -> dict:
@@ -128,6 +210,8 @@ def notify_failed(pid: str, reason: str) -> dict:
     owner, title, p = _owner_and_title(pid)
     if not owner:
         return {"ok": False, "error": "No owner."}
+    import branding
+    reason = branding.text_for(owner, reason)
     link = f"{_base_url()}/project/{pid}"
     body = _shell(title, (
         f'<p style="font-size:15px"><b>{title}</b> couldn\'t be completed.</p>'
@@ -135,5 +219,5 @@ def notify_failed(pid: str, reason: str) -> dict:
         f'<p style="margin-top:18px"><a href="{link}" style="background:#4d82ff;'
         f'color:#fff;text-decoration:none;padding:11px 22px;border-radius:8px;'
         f'font-weight:600">Open the project</a></p>'))
-    return send(owner, f"AmbiHub couldn't finish: {title}", body,
-                text=f"{title} failed: {reason}. Open: {link}")
+    return _deliver(owner, f"AmbiHub couldn't finish: {title}", body,
+                    text=f"{title} failed: {reason}. Open: {link}")

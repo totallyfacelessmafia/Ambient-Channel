@@ -1,0 +1,371 @@
+{% extends "base.html" %}
+{% block title %}Autopilot Schedule · AmbiHub{% endblock %}
+
+{% block content %}
+{% set day_names = {'mon':'Mon','tue':'Tue','wed':'Wed','thu':'Thu','fri':'Fri','sat':'Sat','sun':'Sun'} %}
+<div class="sched-page">
+  <div class="mv-head"><h1>Autopilot Schedule</h1></div>
+  <p class="sched-lede">Pick the days and the time. AmbiHub makes each video ahead of time,
+    uploads it as private, and YouTube publishes it at your time.
+    {% if email_ready %}You get an email to review each one first.{% else %}Each one waits on
+    your Home page for review until then.{% endif %}</p>
+
+  {% if not setup_done %}
+  <div class="hv-errbar glass">Finish <a href="{{ url_for('onboarding') }}">Channel Setup</a>
+    before turning the schedule on.</div>
+  {% elif not youtube_connected %}
+  <div class="hv-errbar glass">YouTube is not connected for this channel.
+    <a href="{{ url_for('oauth_start') }}">Connect YouTube</a> before turning the schedule on.</div>
+  {% endif %}
+  {% if not email_ready and g.sees_vendors %}
+  <div class="hv-errbar glass">Email is not set up on this server, so no review or failure emails
+    are sent. On this Mac you get a desktop notification instead; finished videos also wait under
+    "Awaiting your OK" on the Home page.</div>
+  {% endif %}
+  {% if not scheduler_on %}
+  <div class="hv-errbar glass">The scheduler is not running in this server, so nothing will be
+    made automatically until it is started.</div>
+  {% endif %}
+
+  <div class="sched-status glass">
+    <label class="sched-switch">
+      <input type="checkbox" id="sched-enabled" {% if cfg.enabled %}checked{% endif %}>
+      <span class="sched-switch-track"><span class="sched-switch-knob"></span></span>
+      <span class="sched-switch-text" id="sched-enabled-text"></span>
+    </label>
+    <div class="sched-summary" id="sched-summary"></div>
+  </div>
+
+  <div class="sched-grid">
+    <section class="glass sched-card">
+      <h2>When to publish</h2>
+
+      <div class="sched-field">
+        <div class="sched-label">Days of the week</div>
+        <div class="sched-days" id="sched-days">
+          {% for d in weekdays %}
+          <button type="button" class="sched-day{% if d in cfg.days %} on{% endif %}"
+                  data-day="{{ d }}" aria-pressed="{{ 'true' if d in cfg.days else 'false' }}">{{ day_names[d] }}</button>
+          {% endfor %}
+        </div>
+        <div class="sched-hint" id="sched-count"></div>
+      </div>
+
+      <div class="sched-field">
+        <label class="sched-label" for="sched-time">Publish time</label>
+        <input type="time" id="sched-time" class="form-select sched-time"
+               value="{{ cfg.publish_time or '06:00' }}" step="300">
+        <div class="sched-hint">
+          Time zone: <b id="sched-zone-name"></b>
+          <button type="button" class="sched-linkbtn" id="sched-zone-change">Change</button>
+        </div>
+        <select id="sched-zone" class="form-select hidden" aria-label="Time zone"></select>
+      </div>
+
+      <div class="sched-field">
+        <label class="sched-label" for="sched-lead">Review window</label>
+        <select id="sched-lead" class="form-select">
+          {% for h in [12, 24, 36, 48, 72] %}
+          <option value="{{ h }}"{% if (cfg.lead_hours|int) == h %} selected{% endif %}>{{ h }} hours before it goes live</option>
+          {% endfor %}
+        </select>
+        <div class="sched-hint">Each video is made and uploaded as private this far ahead,
+          so you can watch it and stop it if you want.</div>
+      </div>
+    </section>
+
+    <section class="glass sched-card">
+      <h2>How each video is made</h2>
+
+      <div class="sched-field">
+        <label class="sched-label" for="sched-model">Loop video model</label>
+        <select id="sched-model" class="form-select">
+          {% for m in models %}
+          <option value="{{ m.id }}" data-cost="{{ m.cost }}"{% if m.selected %} selected{% endif %}>{{ m.label }}</option>
+          {% endfor %}
+        </select>
+        <div class="sched-hint">Every loop is measured before it is used. If the camera zooms,
+          tilts or slides, or the loop point shows a jump, the clip is thrown away and made
+          once more. If that fails too, the video uses a still-image loop and the review
+          email says so.</div>
+      </div>
+
+      <div class="sched-field">
+        <label class="sched-label" for="sched-length">Video length</label>
+        <select id="sched-length" class="form-select">
+          {% for m in [60, 90, 120, 180] %}
+          <option value="{{ m }}"{% if (cfg.target_minutes|int) == m %} selected{% endif %}>{% if m % 60 == 0 %}{{ m // 60 }} hour{% if m > 60 %}s{% endif %}{% else %}{{ m }} minutes{% endif %}</option>
+          {% endfor %}
+        </select>
+        <div class="sched-hint">Tracks are added until the mix reaches this length, least-played
+          tracks first, so videos rotate through your whole library. Longer videos take longer to make.</div>
+      </div>
+
+      <div class="sched-field">
+        <label class="sched-label" for="sched-fresh">New music tracks per video</label>
+        <input type="number" id="sched-fresh" class="form-select sched-num" min="0"
+               max="{{ fresh_cap if fresh_cap is not none else 20 }}"
+               value="{{ cfg.fresh_tracks if cfg.fresh_tracks is not none else 5 }}">
+        <div class="sched-hint">The rest of the video comes from this channel's own library.</div>
+      </div>
+
+      <div class="sched-field">
+        <label class="sched-label" for="sched-tiktok">Vertical videos per video</label>
+        <input type="number" id="sched-tiktok" class="form-select sched-num" min="0" max="18"
+               value="{{ cfg.tiktok_count or 0 }}">
+        <div class="sched-hint">One vertical post per song, cut from the finished video. 0 turns them off.</div>
+      </div>
+
+      <div class="sched-cost" id="sched-cost"></div>
+    </section>
+  </div>
+
+  <div class="sched-actions">
+    <button class="btn btn-primary" id="sched-save" onclick="saveSchedule(this)">Save schedule</button>
+    <span class="sched-saved" id="sched-saved" role="status"></span>
+  </div>
+
+  <section class="glass sched-card sched-next">
+    <h2>Coming up</h2>
+    <ul class="sched-upcoming" id="sched-upcoming"></ul>
+    {% if quota.limit is not none %}
+    <div class="sched-hint">{{ quota.label }} plan: {{ quota.used }} of {{ quota.limit }} videos used this month.
+      Scheduled videos stop when the plan is used up.</div>
+    {% endif %}
+    {% if is_local %}
+    <div class="sched-hint">Videos are made while AmbiHub is running on this computer. If it is off
+      or asleep when a video is due, the video is made when it comes back, as long as there is
+      still time before its publish slot.</div>
+    {% endif %}
+
+    <h3 class="sched-sub">Planned videos</h3>
+    <div class="sched-hint">Give a date its title, thumbnail text and scene ahead of time. The video made
+      for that date follows the plan; anything left blank is chosen as usual.</div>
+    {% if planned %}
+    <table class="sched-queue sched-planned">
+      <tbody>
+        {% for pl in planned %}
+        <tr>
+          <td class="sched-plan-date">{{ pl.date }}</td>
+          <td>{{ pl.title or 'Title chosen as usual' }}
+            <div class="sched-hint">{% if pl.thumb_text %}Thumbnail: {{ pl.thumb_text }}{% endif %}{% if pl.scene %} · Scene: {{ pl.scene }}{% endif %}{% if pl.series %} · Series: {{ pl.series }}{% endif %}</div></td>
+          <td><button type="button" class="sched-linkbtn" onclick="removePlan({{ pl.date|tojson }})">Remove</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <form class="sched-plan-form" id="sched-plan-form" onsubmit="return savePlan(this)">
+      <input type="date" name="date" class="form-select" required aria-label="Publish date">
+      <input type="text" name="title" class="form-select" maxlength="100" placeholder="Title (optional)">
+      <input type="text" name="thumb_text" class="form-select" maxlength="40" placeholder="Thumbnail text (optional)">
+      <input type="text" name="scene" class="form-select" maxlength="80" placeholder="Scene, e.g. Night Office (optional)">
+      <input type="text" name="series" class="form-select" maxlength="40" placeholder="Series (optional)">
+      <button type="submit" class="btn btn-primary">Save plan</button>
+      <span class="sched-saved" id="plan-saved"></span>
+    </form>
+
+    {% if queue %}
+    <h3 class="sched-sub">Recent and scheduled videos</h3>
+    <table class="sched-queue">
+      <tbody>
+        {% for q in queue %}
+        <tr>
+          <td><a href="{{ url_for('project_detail', pid=q.id) }}">{{ q.title or 'Untitled video' }}</a></td>
+          <td class="sched-q-when" data-slot="{{ q.slot }}"></td>
+          <td><span class="sched-pill sched-pill-{{ q.state }}">
+            {%- if q.state == 'queued' %}Waiting
+            {%- elif q.state == 'running' %}Being made now
+            {%- elif q.state == 'scheduled' %}Uploaded, scheduled
+            {%- elif q.state == 'done' %}Built
+            {%- elif q.state == 'failed' %}Failed
+            {%- elif q.state == 'interrupted' %}Will resume
+            {%- elif q.state == 'missed' %}Missed
+            {%- else %}{{ q.state }}{% endif -%}
+          </span>{% if q.warnings %} <span class="sched-q-note">{{ q.warnings }} note{{ 's' if q.warnings != 1 else '' }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var CID        = {{ cid|tojson }};
+  var WAS_ON     = {{ 'true' if cfg.enabled else 'false' }};
+  var SAVED_ZONE = {{ (cfg.timezone or '')|tojson }};
+  var HAS_SAVED  = {{ 'true' if cfg.publish_time else 'false' }};
+  var SHOW_COSTS = {{ 'true' if show_costs else 'false' }};
+  var BASE_COST  = {{ base_cost }};
+  var TRACK_COST = {{ track_cost }};
+  var upcoming   = {{ upcoming|tojson }};
+  var DAY_ORDER  = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  var DAY_LONG   = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var browserZone = '';
+  try { browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+  var zone = SAVED_ZONE || browserZone || 'UTC';
+
+  function days() {
+    return Array.prototype.slice.call(document.querySelectorAll('.sched-day.on'))
+      .map(function (b) { return b.dataset.day; })
+      .sort(function (a, b) { return DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b); });
+  }
+  function timeLabel(hhmm) {
+    var p = (hhmm || '').split(':'), h = parseInt(p[0], 10), m = p[1] || '00';
+    if (isNaN(h)) return '';
+    return ((h % 12) || 12) + ':' + m + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+  function zoneLabel(z) { return z.replace(/_/g, ' '); }
+  function money(n) { return '$' + n.toFixed(2); }
+
+  function perVideo() {
+    var opt = $('sched-model').selectedOptions[0];
+    var loop = opt ? parseFloat(opt.dataset.cost) : 0;
+    var fresh = parseInt($('sched-fresh').value, 10) || 0;
+    return BASE_COST + loop + fresh * TRACK_COST;
+  }
+
+  function render() {
+    var d = days(), n = d.length, on = $('sched-enabled').checked;
+    $('sched-enabled-text').textContent = on ? 'Schedule is on' : 'Schedule is off';
+    $('sched-count').textContent = n === 0 ? 'Pick at least one day.'
+      : n + (n === 1 ? ' video a week' : ' videos a week');
+    $('sched-zone-name').textContent = zoneLabel(zone);
+    var when = n ? d.map(function (x) { return DAY_LONG[x]; }).join(', ') + ' at ' +
+                   timeLabel($('sched-time').value) : 'No days picked';
+    $('sched-summary').textContent = on
+      ? n + (n === 1 ? ' video' : ' videos') + ' a week: ' + when
+      : 'Nothing is made or published automatically.' + (HAS_SAVED && n ? ' Saved plan: ' + when + '.' : '');
+    var pv = perVideo();
+    $('sched-cost').innerHTML = SHOW_COSTS
+      ? 'About <b>' + money(pv) + '</b> per video' + (n ? ', <b>' + money(pv * n) + '</b> a week' : '') +
+        ' in AI credits. A rejected loop is made once more, which adds the loop price again.'
+      : 'Each scheduled video uses 1 video from your plan' + (n ? ', <b>' + n + '</b> a week.' : '.');
+  }
+
+  function renderUpcoming() {
+    var ul = $('sched-upcoming');
+    ul.innerHTML = '';
+    if (!upcoming.length) {
+      var li = document.createElement('li');
+      li.className = 'sched-empty';
+      li.textContent = 'Save a schedule to see the next publish times.';
+      ul.appendChild(li);
+      return;
+    }
+    upcoming.forEach(function (iso) {
+      var li = document.createElement('li');
+      li.textContent = fmt(iso);
+      ul.appendChild(li);
+    });
+  }
+  function fmt(iso) {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleString('en-US', { timeZone: zone, weekday: 'short', month: 'short',
+        day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    } catch (e) { return iso; }
+  }
+  function renderQueueTimes() {
+    document.querySelectorAll('.sched-q-when').forEach(function (td) { td.textContent = fmt(td.dataset.slot); });
+  }
+
+  document.querySelectorAll('.sched-day').forEach(function (b) {
+    b.addEventListener('click', function () {
+      b.classList.toggle('on');
+      b.setAttribute('aria-pressed', b.classList.contains('on') ? 'true' : 'false');
+      render();
+    });
+  });
+  ['sched-enabled', 'sched-time', 'sched-model', 'sched-fresh'].forEach(function (id) {
+    $(id).addEventListener('input', render);
+    $(id).addEventListener('change', render);
+  });
+
+  $('sched-zone-change').addEventListener('click', function () {
+    var sel = $('sched-zone');
+    if (!sel.options.length) {
+      var zones = [];
+      try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) {}
+      if (zones.indexOf(zone) < 0) zones.unshift(zone);
+      if (zones.indexOf('UTC') < 0) zones.push('UTC');
+      zones.forEach(function (z) {
+        var o = document.createElement('option');
+        o.value = z; o.textContent = zoneLabel(z); if (z === zone) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', function () { zone = sel.value; render(); renderUpcoming(); renderQueueTimes(); });
+    }
+    sel.classList.toggle('hidden');
+  });
+
+  window.savePlan = function (form) {
+    var fd = new FormData(form), note = $('plan-saved');
+    note.textContent = ''; note.className = 'sched-saved';
+    fetch('/api/channel/' + CID + '/plan', { method: 'POST', body: fd })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) { note.textContent = j.error || 'Could not save the plan.'; note.className = 'sched-saved sched-saved-err'; return; }
+        location.reload();
+      });
+    return false;
+  };
+  window.removePlan = function (date) {
+    var fd = new FormData(); fd.append('date', date); fd.append('clear', '1');
+    fetch('/api/channel/' + CID + '/plan', { method: 'POST', body: fd })
+      .then(function (r) { return r.json(); })
+      .then(function () { location.reload(); });
+  };
+
+  window.saveSchedule = function (btn) {
+    var on = $('sched-enabled').checked, d = days(), note = $('sched-saved');
+    if (on && !WAS_ON) {
+      var msg = 'Turn the schedule on?\n\nAmbiHub will make and publish ' + d.length +
+        (d.length === 1 ? ' video' : ' videos') + ' a week on its own' +
+        (SHOW_COSTS ? ', about ' + money(perVideo()) + ' each in AI credits' : ', each using 1 video from your plan') +
+        '. If the next publish time is inside the review window, the first video starts within minutes.';
+      if (!confirm(msg)) return;
+    }
+    var fd = new FormData();
+    fd.append('enabled', on ? '1' : '0');
+    fd.append('days', d.join(','));
+    fd.append('publish_time', $('sched-time').value);
+    fd.append('timezone', zone);
+    fd.append('lead_hours', $('sched-lead').value);
+    fd.append('loop_model', $('sched-model').value);
+    fd.append('fresh_tracks', $('sched-fresh').value || '0');
+    fd.append('target_minutes', $('sched-length').value);
+    fd.append('tiktok_count', $('sched-tiktok').value || '0');
+    btn.disabled = true; note.textContent = ''; note.className = 'sched-saved';
+    fetch('/api/channel/' + CID + '/autopilot', { method: 'POST', body: fd })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        btn.disabled = false;
+        if (!j.ok) {
+          note.textContent = j.error || 'Could not save the schedule.';
+          note.className = 'sched-saved sched-saved-err';
+          return;
+        }
+        WAS_ON = !!(j.autopilot && j.autopilot.enabled);
+        HAS_SAVED = true;
+        upcoming = j.upcoming || [];
+        note.textContent = WAS_ON ? 'Saved. The schedule is on.' : 'Saved. The schedule is off.';
+        renderUpcoming(); render();
+      })
+      .catch(function () {
+        btn.disabled = false;
+        note.textContent = 'Could not reach the server. Nothing was saved.';
+        note.className = 'sched-saved sched-saved-err';
+      });
+  };
+
+  render(); renderUpcoming(); renderQueueTimes();
+})();
+</script>
+{% endblock %}
