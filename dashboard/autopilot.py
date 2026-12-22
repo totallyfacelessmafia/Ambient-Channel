@@ -33,6 +33,8 @@ server restart is picked up the same way. The owner is emailed only when a
 video is given up on, not on every attempt.
 """
 
+import json
+import shutil
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -988,11 +990,146 @@ def wake() -> None:
     _wake.set()
 
 
+# ---------------------------------------------------------------------------
+# Heartbeat and health alerts. AmbiHub was down from Nov 25 to Dec 20 2026
+# after a reboot and nothing said so. Now: a heartbeat file every few minutes,
+# a Telegram message on every start (with the downtime and missed uploads),
+# and alerts when the drive fills up or the scheduler thread dies.
+# ---------------------------------------------------------------------------
+
+HEARTBEAT_FILE    = Path(__file__).parent / "heartbeat.json"
+HEARTBEAT_MIN     = 5
+DOWN_AFTER_MIN    = 20      # a gap longer than this counts as downtime
+START_ALERT_GAP_M = 15      # a crash loop sends at most one start alert per this
+DISK_REPEAT_H     = 12
+_health = {"disk": None, "sched_down": False}
+
+
+def _read_heartbeat() -> dict:
+    try:
+        return json.loads(HEARTBEAT_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_heartbeat(**extra) -> None:
+    data = _read_heartbeat()
+    data.update(extra)
+    data["at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        tmp = HEARTBEAT_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(HEARTBEAT_FILE)
+    except OSError as exc:
+        print(f"[heartbeat] could not write: {exc}")
+
+
+def _parse_utc(s):
+    try:
+        dt = datetime.fromisoformat(str(s))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def missed_between(since: datetime, now: datetime) -> list:
+    """Publish slots of channels with the schedule on that fell between since
+    and now with no finished video. Returned as 'Nov 27' style labels."""
+    done = {(p.get("channel_id"), p.get("scheduled_date")) for p in state.all_projects()
+            if p.get("autopilot_state") == "done" or p.get("status") == "done"}
+    out = []
+    for chan in ch.all_channels():
+        cfg = chan.get("autopilot") or {}
+        if not cfg.get("enabled"):
+            continue
+        wanted = {_DAY_INDEX[d] for d in (cfg.get("days") or []) if d in _DAY_INDEX}
+        d, last = _today(cfg, since), _today(cfg, now)
+        while d <= last:
+            slot = slot_utc(d.isoformat(), cfg)
+            if (d.weekday() in wanted and slot is not None and since < slot <= now
+                    and (chan["id"], d.isoformat()) not in done):
+                out.append((slot, f"{d:%b} {d.day}"))
+            d += timedelta(days=1)
+    return [label for _, label in sorted(out)]
+
+
+def startup_report(now: datetime | None = None) -> bool:
+    """Called once at start, before the first heartbeat is written. Sends the
+    'AmbiHub is running' Telegram message. Returns True if it was sent."""
+    import notifications
+    now = now or datetime.now(timezone.utc)
+    beat = _read_heartbeat()
+    last = _parse_utc(beat.get("at"))
+    last_alert = _parse_utc(beat.get("start_alert"))
+    if last_alert and now - last_alert < timedelta(minutes=START_ALERT_GAP_M):
+        return False
+    down_since = last if last and now - last > timedelta(minutes=DOWN_AFTER_MIN) else None
+    missed = missed_between(down_since, now) if down_since else []
+    nxt = ""
+    for chan in ch.all_channels():
+        cfg = chan.get("autopilot") or {}
+        if cfg.get("enabled"):
+            up = upcoming(cfg, count=1, now=now)
+            if up:
+                nxt = notifications._pt(_parse_utc(up[0].replace("Z", "+00:00")))
+                break
+    ok = notifications.telegram_started(down_since, missed, nxt).get("ok", False)
+    if ok:
+        _write_heartbeat(start_alert=now.isoformat())
+    return ok
+
+
+def check_disk(now: datetime | None = None) -> float:
+    """Alert when the render drive has less room than two videos need.
+    Repeats every DISK_REPEAT_H while low; re-arms once space is freed."""
+    import notifications
+    now = now or datetime.now(timezone.utc)
+    target = max([int((c.get("autopilot") or {}).get("target_minutes") or 0)
+                  for c in ch.all_channels() if (c.get("autopilot") or {}).get("enabled")] or [0])
+    need = tasks.render_space_needed_gb(target)
+    free = shutil.disk_usage(tasks.VIDEOS_DIR).free / 1e9
+    if free < need * 2:
+        last = _health["disk"]
+        if not last or now - last >= timedelta(hours=DISK_REPEAT_H):
+            if notifications.telegram_disk_low(free, need, str(tasks.VIDEOS_DIR)).get("ok"):
+                _health["disk"] = now
+    else:
+        _health["disk"] = None
+    return free
+
+
+def check_scheduler() -> bool:
+    """Alert once if the scheduler thread has died; re-arms when it runs."""
+    import notifications
+    alive = scheduler_running()
+    if not alive and not _health["sched_down"]:
+        if notifications.telegram_scheduler_down().get("ok"):
+            _health["sched_down"] = True
+    elif alive:
+        _health["sched_down"] = False
+    return alive
+
+
+def _health_loop() -> None:
+    while True:
+        _write_heartbeat()
+        for fn in (check_disk, check_scheduler):
+            try:
+                fn()
+            except Exception as exc:
+                print(f"[health] {fn.__name__} error: {exc}")
+        time.sleep(HEARTBEAT_MIN * 60)
+
+
 def start_scheduler() -> None:
     """Idempotent background scheduler start (called from app boot)."""
     global _scheduler_thread
     if scheduler_running():
         return
+    try:
+        startup_report()
+    except Exception as exc:
+        print(f"[autopilot scheduler] startup report error: {exc}")
     try:
         recover_interrupted()
     except Exception as exc:
@@ -1002,6 +1139,7 @@ def start_scheduler() -> None:
     _scheduler_thread.start()
     # its own thread: the scheduler is busy for hours while a video builds
     threading.Thread(target=_balance_watch_loop, daemon=True, name="fal-balance-watch").start()
+    threading.Thread(target=_health_loop, daemon=True, name="health-watch").start()
 
 
 def start_run_async(pid: str) -> bool:

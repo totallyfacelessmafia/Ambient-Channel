@@ -72,3 +72,5 @@ desktop.ini
 .env.local
 backups/
 ._*
+dashboard/heartbeat.json
+dashboard/heartbeat.tmp

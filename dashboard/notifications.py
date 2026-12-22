@@ -100,10 +100,18 @@ def _desktop_notify(subject: str, text: str) -> dict:
 
 
 def _deliver(to: str, subject: str, html: str, text: str) -> dict:
-    """Email when it is set up, otherwise a desktop notification."""
-    if is_configured():
-        return send(to, subject, html, text=text)
-    return _desktop_notify(subject, text)
+    """Email when it is set up, otherwise a desktop notification. The operator
+    also gets every alert on Telegram: a desktop banner alone is easy to miss
+    (a held video went unnoticed for weeks in Nov 2026). Clients never get the
+    operator's Telegram chat."""
+    res = send(to, subject, html, text=text) if is_configured() else _desktop_notify(subject, text)
+    try:
+        import branding
+        if branding.sees_vendors(to):
+            res = dict(res, telegram=send_telegram(f"AmbiHub: {subject}\n{text}").get("ok", False))
+    except Exception:  # noqa: BLE001  never let Telegram break the main alert
+        pass
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +176,38 @@ def telegram_fal_empty(title: str = "", pid: str = "") -> dict:
     link = f"\n{_base_url()}/project/{pid}" if pid else ""
     return send_telegram("AmbiHub: fal balance is empty or negative. Generation is paused."
                          f"{what}\nTop up: https://fal.ai/dashboard/billing{link}")
+
+
+def _pt(dt) -> str:
+    """A UTC datetime as Pacific time, e.g. 'Wed Nov 25, 1:32 AM PT'."""
+    from zoneinfo import ZoneInfo
+    local = dt.astimezone(ZoneInfo("America/Los_Angeles"))
+    hour = local.hour % 12 or 12
+    return f"{local:%a %b} {local.day}, {hour}:{local:%M} {'AM' if local.hour < 12 else 'PM'} PT"
+
+
+def telegram_started(down_since=None, missed: list | None = None, next_slot: str = "") -> dict:
+    """AmbiHub came up. Says how long it was down and which uploads were
+    missed meanwhile, so a reboot or crash never goes unnoticed."""
+    lines = ["AmbiHub is running."]
+    if down_since is not None:
+        lines.append(f"It was down since {_pt(down_since)}.")
+    if missed:
+        lines.append(f"Missed {len(missed)} upload(s) while down: {', '.join(missed)}.")
+    if next_slot:
+        lines.append(f"Next upload: {next_slot}.")
+    return send_telegram("\n".join(lines))
+
+
+def telegram_disk_low(free_gb: float, need_gb: float, where: str) -> dict:
+    return send_telegram(f"AmbiHub: the video drive is nearly full, {free_gb:.1f} GB free "
+                         f"(a video needs about {need_gb:.0f} GB). Videos will fail until "
+                         f"space is freed.\n{where}")
+
+
+def telegram_scheduler_down() -> dict:
+    return send_telegram("AmbiHub: the scheduler stopped running, so no videos will be made. "
+                         "Restart AmbiHub.")
 
 
 def telegram_fal_low(balance: float, threshold: float) -> dict:
