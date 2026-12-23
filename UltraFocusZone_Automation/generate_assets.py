@@ -1010,7 +1010,7 @@ def _clip_seconds(clip: Path, fallback: float) -> float:
         return float(fallback)
 
 
-def _apply_crossfade_loop(raw_clip: Path, output: Path, clip_duration: int) -> None:
+def _apply_crossfade_loop(raw_clip: Path, output: Path, clip_duration: int, crf: int = 21) -> None:
     """
     Crossfade the end of the clip back into its own beginning so it loops
     invisibly.
@@ -1038,12 +1038,12 @@ def _apply_crossfade_loop(raw_clip: Path, output: Path, clip_duration: int) -> N
         "-t", f"{offset:.3f}",
     ]
     result = subprocess.run(
-        base + ["-pix_fmt", "yuv420p", "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21", str(output)],
+        base + ["-pix_fmt", "yuv420p", "-c:v", "h264_nvenc", "-preset", "p4", "-cq", str(crf), str(output)],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
         result = subprocess.run(
-            base + ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "21", "-preset", "slow", str(output)],
+            base + ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", str(crf), "-preset", "slow", str(output)],
             capture_output=True, text=True,
         )
         if result.returncode != 0:

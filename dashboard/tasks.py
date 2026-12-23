@@ -127,15 +127,10 @@ def _run_step1(pid: str) -> None:
         use_channel_style = generation.get("use_channel_style", True)
 
         # Respect manual prompt first; otherwise auto-build based on style toggle.
+        # The style is this channel's own notes. (It used to come from the
+        # single pre-multi-channel profile file, so edits in Channel Setup
+        # never reached the images and every channel got the same look.)
         prompt = manual_prompt
-        if not prompt and use_channel_style:
-            try:
-                import youtube_api as ya
-                style = ya.build_style_prompt()
-                prompt = style.get("prompt", "")
-            except Exception:
-                prompt = ""
-
         if not prompt:
             if use_channel_style:
                 prefix = ch.build_prompt_prefix(cid) if cid else cp.build_prompt_prefix()
@@ -494,6 +489,28 @@ def _run_step2_slot(pid: str, slot: str, model: str) -> None:
         )
     finally:
         sys.stdout = orig_stdout
+
+
+def _run_loop_upscale(pid: str) -> None:
+    """Sharpen the approved loop to 1080p. Never fails the video: when it
+    cannot be done the loop stays as it is and a quality warning says so."""
+    import time as _time
+    import video_upscale as vu
+    p    = state.get_project(pid)
+    loop = Path((p.get("files") or {}).get("loop") or "")
+    raw  = loop.with_name(loop.stem + "_raw.mp4")
+    out  = loop.with_name(f"{p['slug']}_loop_hd.mp4")
+    _log(pid, "Sharpening the animation to full HD (about 15 minutes)...")
+    t0 = _time.time()
+    try:
+        vu.upscale_loop(raw, loop, out, log=lambda m: _log(pid, m))
+    except Exception as exc:
+        _log(pid, f"WARNING: the animation was not sharpened: {exc}")
+        _record_quality(pid, "loop_hd", False, "The animation was not sharpened; the video uses the normal clip")
+        return
+    state.update_project(pid, files={"loop_hd": str(out), "loop": str(out), "loop30": str(out)})
+    _record_quality(pid, "loop_hd", True)
+    _log(pid, f"Animation sharpened to 1920x1080 in {(_time.time() - t0) / 60:.0f} min.")
 
 
 def start_step2_slot(pid: str, slot: str, model: str) -> bool:
@@ -1484,15 +1501,7 @@ def _run_library_generate(cid: str, prompt: str, count: int) -> None:
         import generate_assets as ga
         import channels as ch
 
-        if not prompt:
-            try:
-                import youtube_api as ya
-                style = ya.build_style_prompt()
-                prompt = style.get("prompt", "")
-            except Exception:
-                prompt = ""
-
-        if not prompt:
+        if not prompt:                        # this channel's own notes
             prefix = ch.build_prompt_prefix(cid) if cid else ""
             prompt = (prefix + ", " if prefix else "") + \
                      "warm ambient lighting, cinematic architectural photography, ultra realistic"

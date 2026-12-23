@@ -72,6 +72,8 @@ def loop_pool(cid: str) -> list:
     for p in projects:
         files = p.get("files") or {}
         for key in ("loop_a", "loop_b", "loop"):
+            if key == "loop" and files.get("loop_hd") and files["loop_hd"] == files.get("loop"):
+                continue                       # the sharp copy of a loop already listed
             r = _resolve(files.get(key) or "")
             if r and str(r) not in seen:
                 seen.add(str(r)); pool.append(str(r))

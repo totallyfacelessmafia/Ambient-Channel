@@ -291,4 +291,28 @@ login("other@x.test", mk_channel("other@x.test", "Other"))
 check("another account cannot read this channel's list", client.get(base).status_code == 403)
 check("or change it", client.post(base + "/phrase", data={"action": "add", "text": "Intruder"}).status_code == 403)
 
+# A phrase that already appears in a recent YouTube title would get the finished video held (Dec 25, 2026).
+cid_t = mk_channel("titles@x.test", "Titles")
+for t in ("Dark Mode", "Night Shift", "Stay Sharp"):
+    tt.set_phrase(cid_t, t, "approved")
+old_vid = mk_video(cid_t, "Deep Work")
+state.update_project(old_vid, scheduled_date="2026-11-23",
+                     seo={"title": "Music to Concentrate | Deep Work | Minimal Dark Mode Workspace (2 Hours)"})
+tt._ask = fake_ask
+answers.append(picked(("Dark Mode", True), ("Night Shift", True)))
+check("a phrase already inside a recent title is not picked",
+      tt.pick(cid_t, busy_top_path, log=lambda m: None)["text"] == "Night Shift")
+tits = tt._in_recent_titles(cid_t)
+check("titles are matched on whole words, in any casing",
+      tt._titled_already("DARK MODE", tits) and not tt._titled_already("Dark Mod", tits)
+      and not tt._titled_already("Workspace Music", tits))
+check("a video's own title does not block its phrase",
+      not tt._titled_already("Dark Mode", tt._in_recent_titles(cid_t, old_vid)))
+for t in tt.approved(cid_t):
+    if t != "Dark Mode":
+        tt.set_phrase(cid_t, t, "removed")
+answers.append(picked(("Dark Mode", True)))
+check("a list with nothing else left still gives a phrase",
+      tt.pick(cid_t, busy_top_path, log=lambda m: None)["text"] == "Dark Mode")
+
 print(f"\n{passed} checks passed")

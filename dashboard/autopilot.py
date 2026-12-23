@@ -55,6 +55,7 @@ STAGE_CAPS = {
     "select": 900,       # includes the 4K upscale pass
     "title":  300,
     "loop":   1800,
+    "upscale": 3600,     # sharpening the approved loop on this machine
     "music":  3600,      # N tracks at up to ~6 min each
     "build":  5400,      # 1-hour render, CPU worst case
     "seo":    600,       # research refresh (YouTube) + Claude writer
@@ -603,6 +604,14 @@ def _run_project_inner(pid: str) -> bool:
                              files={"loop": chosen, "loop30": chosen,
                                     "loop_chosen_slot": "a"})
 
+    # ── Stage 2a: sharpen the approved loop (optional; degrade to the loop as it is) ──
+    project = state.get_project(pid)
+    if _upscale_wanted(cfg, project):
+        if _stage(pid, "upscale", tasks._run_loop_upscale, (pid,), 2) != "ok":
+            tasks._log(pid, "AUTOPILOT: continuing with the loop as it is.")
+        state.update_project(pid, step=3, status="idle",
+                             task={"running": False, "step_running": None, "error": None})
+
     # ── Stage 2b: fresh music (optional; degrade to pool) ───────────────
     # Skipped when the video is already built — new tracks can't get into a
     # finished render, they'd just be spend into the pool.
@@ -730,6 +739,17 @@ def _run_project_inner(pid: str) -> bool:
     return True
 
 
+def _upscale_wanted(cfg: dict, project: dict) -> bool:
+    """The channel sharpens loops for videos published on or after
+    upscale_loop_from (YYYY-MM-DD), once per loop, before the video is built."""
+    start = str(cfg.get("upscale_loop_from") or "")
+    files = project.get("files") or {}
+    if not start or (project.get("scheduled_date") or "") < start or files.get("final_video"):
+        return False
+    done = files.get("loop_hd")
+    return bool(files.get("loop")) and not (done and done == files["loop"] and Path(done).exists())
+
+
 def _slot_for_project(project: dict, cfg: dict) -> str:
     """Publish instant for a shell: its scheduled_date at the schedule's time."""
     slot = slot_utc(project.get("scheduled_date") or "", cfg)
@@ -831,6 +851,29 @@ def upcoming(cfg: dict, count: int = 6, now: datetime | None = None) -> list:
     return out
 
 
+MAKE_AHEAD_MAX_DAYS = 45
+
+
+def _make_ahead_date(cfg: dict):
+    """cfg["make_ahead_until"] ("YYYY-MM-DD") as a date, or None. Every video
+    on the schedule up to and including that day is made now instead of
+    waiting for lead_hours, so finished videos sit on YouTube with their
+    publish times and a Mac that is off costs nothing. Once the day has
+    passed the normal lead time is all that applies."""
+    try:
+        return date.fromisoformat(str(cfg.get("make_ahead_until") or ""))
+    except ValueError:
+        return None
+
+
+def _shell_horizon(cfg: dict, now: datetime | None = None) -> int:
+    """How many days ahead shells are made: 8, or up to make_ahead_until."""
+    until = _make_ahead_date(cfg)
+    if until is None:
+        return 8
+    return max(8, min(MAKE_AHEAD_MAX_DAYS, (until - _today(cfg, now)).days))
+
+
 def _ensure_shells(cid: str, chan: dict, cfg: dict) -> None:
     """Create scheduled project shells so the schedule always has work queued.
     A shell is a video against the account's monthly plan, so none is made
@@ -842,7 +885,7 @@ def _ensure_shells(cid: str, chan: dict, cfg: dict) -> None:
         for p in state.all_projects()
         if p.get("channel_id") == cid and p.get("scheduled_date")
     }
-    for ds in _upcoming_slots(cfg):
+    for ds in _upcoming_slots(cfg, horizon_days=_shell_horizon(cfg)):
         if ds in existing_dates:
             continue
         if owner and not tiers.can_create_video(owner)[0]:
@@ -886,11 +929,14 @@ def _credit_retry_due(project: dict, now: datetime) -> bool:
 
 
 def _due_projects(cid: str, cfg: dict, now: datetime | None = None) -> list:
-    """Videos to produce now: publish slot within lead_hours, still far
-    enough ahead to finish, and not yet produced. Failed and interrupted
+    """Videos to produce now: publish slot within lead_hours (or on a day up
+    to make_ahead_until), still far enough ahead to finish, and not yet
+    produced. Failed and interrupted
     ones come back while they have tries left."""
     lead = float(cfg.get("lead_hours", 36) or 36)
     now = now or datetime.now(timezone.utc)
+    until = _make_ahead_date(cfg)
+    ahead = until.isoformat() if until and until <= _today(cfg, now) + timedelta(days=MAKE_AHEAD_MAX_DAYS) else ""
     due = []
     for p in state.all_projects():
         if p.get("channel_id") != cid:
@@ -907,7 +953,8 @@ def _due_projects(cid: str, cfg: dict, now: datetime | None = None) -> list:
             continue
         if st == "credit" and not _credit_retry_due(p, now):
             continue
-        if now + timedelta(hours=MIN_FINISH_HOURS) < slot <= now + timedelta(hours=lead):
+        early = bool(ahead) and p["scheduled_date"] <= ahead
+        if now + timedelta(hours=MIN_FINISH_HOURS) < slot and (early or slot <= now + timedelta(hours=lead)):
             due.append((slot, p["id"]))
     due.sort()
     return [pid for _, pid in due]

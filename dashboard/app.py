@@ -2705,11 +2705,12 @@ def billing_webhook():
 @app.route("/api/youtube-style")
 @auth.login_required
 def youtube_style():
-    import youtube_api
-    result = youtube_api.build_style_prompt()
-    if result.get("error"):
-        return jsonify(ok=False, error=result["error"])
-    return jsonify(ok=True, prompt=result["prompt"], thumbnails=result["thumbnails"])
+    chan = ch.get_channel(g.active_cid) or {}
+    prefix = ch.build_prompt_prefix(g.active_cid)
+    if not prefix:
+        return jsonify(ok=False, error="Complete Channel Setup first.")
+    return jsonify(ok=True, thumbnails=(chan.get("channel_thumbnails") or [])[:8],
+                   prompt=prefix + ", warm ambient lighting, cinematic architectural photography, ultra realistic")
 
 
 # ---------------------------------------------------------------------------

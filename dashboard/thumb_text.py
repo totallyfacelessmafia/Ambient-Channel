@@ -34,6 +34,7 @@ Stored on the channel as channel["thumb_text"]:
 import base64
 import io
 import json
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +43,7 @@ import channels as ch
 import state
 
 RECENT        = 12      # a phrase is not reused within this many videos
+RECENT_TITLES = 10      # nor when it appears in this many recent titles (the upload check compares these)
 MAX_CHARS     = 22      # hard cap; fits() is the real test
 MAX_WORDS     = 4
 LEARN_IMAGES  = 12      # competitor thumbnails shown to the writer
@@ -174,6 +176,21 @@ def used_texts(cid: str) -> list:
 def recent(cid: str, n: int = RECENT, skip_pid: str = "") -> list:
     """The text on the last n videos, newest first."""
     return _titled(cid, skip_pid)[:n]
+
+
+def _in_recent_titles(cid: str, skip_pid: str = "") -> str:
+    """The channel's recent YouTube titles as one searchable text. The upload
+    check compares a new title with these, so a phrase that already appears
+    in one would get the finished video held."""
+    rows = [p for p in state.projects_for_channel(cid)
+            if p.get("id") != skip_pid and (p.get("seo") or {}).get("title")]
+    rows.sort(key=lambda p: (p.get("scheduled_date") or "", p.get("created_at") or ""), reverse=True)
+    words = (re.sub(r"[^a-z0-9]+", " ", p["seo"]["title"].lower()).strip() for p in rows[:RECENT_TITLES])
+    return "".join(f" {w} |" for w in words)
+
+
+def _titled_already(text: str, titles: str) -> bool:
+    return f" {re.sub(r'[^a-z0-9]+', ' ', _key(text)).strip()} " in titles
 
 
 def ordered(cid: str, skip_pid: str = "") -> list:
@@ -551,6 +568,8 @@ def pick(cid: str, image_path, skip_pid: str = "", log=print) -> dict:
     window = min(RECENT, max(0, len(texts) - max(1, len(texts) // 3)))
     recent_keys = {_key(t) for t in recent(cid, n=window, skip_pid=skip_pid)}
     pool = [t for t in texts if _key(t) not in recent_keys] or texts
+    titles = _in_recent_titles(cid, skip_pid)
+    pool = [t for t in pool if not _titled_already(t, titles)] or pool   # a short list still rotates
 
     def done(text, source, new=False, why="", cost=0.0):
         return {"text": text, "position": best_position(image_path, text), "source": source,
@@ -581,7 +600,7 @@ def pick(cid: str, image_path, skip_pid: str = "", log=print) -> dict:
                 log(f"Thumbnail text: \"{by_key[k]}\". {_norm(c.why)}")
                 return done(by_key[k], "writer", why=_norm(c.why), cost=cost)
             is_new = (allow_new and k not in rejected and k not in recent_keys
-                      and not _find(data, text) and not why_not(text))
+                      and not _titled_already(text, titles) and not _find(data, text) and not why_not(text))
             if is_new:
                 set_phrase(cid, text, "approved", source="picked", why=_norm(c.why)[:240])
                 log(f"Thumbnail text: \"{text}\" (new, added to this channel's list). {_norm(c.why)}")

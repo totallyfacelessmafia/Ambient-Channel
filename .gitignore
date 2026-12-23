@@ -74,3 +74,6 @@ backups/
 ._*
 dashboard/heartbeat.json
 dashboard/heartbeat.tmp
+
+# ── Local upscaler (Real-ESRGAN binary and models) ──
+UltraFocusZone_Automation/tools/realesrgan/
