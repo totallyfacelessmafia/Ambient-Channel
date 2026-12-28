@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Walkthrough · AmbiHub</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}?v=1">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; color-scheme: dark; }
+    body { background: var(--bg); color: var(--text); font-family: var(--font); display: grid;
+           grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+    header, footer { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 18px 40px; }
+    .brand { font: 600 24px var(--display); }
+    .note { color: var(--muted); font-size: 16px; }
+    main { position: relative; min-height: 0; }
+    .screen { position: absolute; inset: 0; padding: 0 40px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 18px;
+              visibility: hidden; opacity: 0; transition: opacity .35s; }
+    .screen.on { visibility: visible; opacity: 1; }
+    h1 { font: 600 clamp(28px, 3.4vw, 52px)/1.1 var(--display); margin: 0; text-align: center; text-wrap: balance; }
+    .stage { min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; }
+    .frame { position: relative; height: 100%; max-width: 100%; aspect-ratio: 16/9; border-radius: 14px; overflow: hidden; background: #000; }
+    .frame img, .frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .words { opacity: 0; transition: opacity .9s; }
+    .reveal .words { opacity: 1; }
+    .four { height: 100%; max-width: 100%; aspect-ratio: 16/9; display: grid; grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); gap: 14px; padding: 5px; }
+    .four div { position: relative; border-radius: 12px; overflow: hidden; outline: 5px solid transparent; transition: opacity .5s, outline-color .3s; }
+    .four img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .reveal .four div { opacity: .3; }
+    .reveal .four .pick { opacity: 1; outline-color: var(--accent); }
+    .songs { width: min(1100px, 100%); max-height: 100%; overflow: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; padding: 4px; list-style: none; }
+    .songs button { width: 100%; text-align: left; font: 500 20px var(--font); color: var(--text); background: var(--surface);
+                    border: 1px solid var(--border); border-radius: 10px; padding: 13px 18px; cursor: pointer; }
+    .songs button.playing { border-color: var(--accent); background: var(--surface-2); }
+    .post { width: min(1300px, 100%); display: grid; grid-template-columns: 1.2fr 1fr; gap: 36px; align-items: center; }
+    .post img { width: 100%; border-radius: 14px; display: block; }
+    .post h2 { font: 600 clamp(22px, 2.3vw, 34px)/1.25 var(--display); margin: 0 0 16px; }
+    .post p { font-size: 19px; line-height: 1.5; color: var(--muted); margin: 0 0 20px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .when { font-size: 22px; font-weight: 600; color: var(--success); }
+    footer button { font: 600 20px var(--font); padding: 13px 30px; border-radius: 10px; cursor: pointer; border: 1px solid var(--border-2);
+                    background: transparent; color: var(--text); }
+    footer .next { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+    footer button:disabled { opacity: .35; cursor: default; }
+    button:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
+    ol { display: flex; gap: 26px; list-style: none; margin: 0; padding: 0; font-size: 18px; color: var(--dim); }
+    ol .now { color: var(--text); font-weight: 600; }
+    @media (max-width: 900px) { ol { display: none; } header, footer, .screen { padding-left: 16px; padding-right: 16px; }
+      .post, .songs { grid-template-columns: 1fr; } .frame, .four { height: auto; width: 100%; } }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <header><span class="brand">AmbiHub</span><span class="note">Replay of a finished video</span></header>
+  <main>
+    <section class="screen" data-beats="2" data-name="Picture">
+      <h1>AmbiHub creates four pictures</h1>
+      <div class="stage"><div class="four">
+        {% for c in w.pictures %}<div class="{{ 'pick' if c.picked }}"><img src="{{ c.url }}" alt="Picture {{ loop.index }}"></div>{% endfor %}
+      </div></div>
+    </section>
+    <section class="screen" data-beats="2" data-name="Thumbnail">
+      <h1>Then it adds the title</h1>
+      <div class="stage"><div class="frame">
+        <img src="{{ w.background }}" alt="The chosen picture">
+        <img class="words" src="{{ w.thumbnail }}" alt="Thumbnail with the words {{ w.title }}">
+      </div></div>
+    </section>
+    <section class="screen" data-beats="1" data-name="Loop">
+      <h1>The picture becomes a moving loop</h1>
+      <div class="stage"><div class="frame"><video src="{{ w.loop }}" muted loop playsinline preload="auto"></video></div></div>
+    </section>
+    <section class="screen" data-beats="1" data-name="Songs">
+      <h1>{{ w.songs|length }} songs for this video</h1>
+      <div class="stage"><ul class="songs">
+        {% for s in w.songs %}<li><button type="button" data-src="{{ s.url }}">&#9654;&ensp;{{ s.name }}</button></li>{% endfor %}
+      </ul></div>
+    </section>
+    <section class="screen" data-beats="1" data-name="Video">
+      <h1>It all becomes one long video</h1>
+      <div class="stage"><div class="frame"><video src="{{ w.video }}#t=60" controls playsinline preload="metadata"></video></div></div>
+    </section>
+    <section class="screen" data-beats="1" data-name="YouTube">
+      <h1>AmbiHub sends it to YouTube</h1>
+      <div class="stage"><div class="post">
+        <img src="{{ w.thumbnail }}" alt="Thumbnail">
+        <div><h2>{{ w.seo_title }}</h2><p>{{ w.description }}</p>
+          {% if w.publish_at %}<div class="when" data-utc="{{ w.publish_at }}"></div>{% endif %}</div>
+      </div></div>
+    </section>
+  </main>
+  <footer><button type="button" class="back">Back</button><ol></ol><button type="button" class="next">Next</button></footer>
+  <audio></audio>
+  <script>
+    const screens = [...document.querySelectorAll('.screen')], ol = document.querySelector('ol'), audio = document.querySelector('audio');
+    const back = document.querySelector('.back'), next = document.querySelector('.next');
+    const beats = screens.flatMap((s, i) => Array.from({ length: +s.dataset.beats }, (_, b) => [i, b]));
+    screens.forEach(s => { const li = document.createElement('li'); li.textContent = s.dataset.name; ol.append(li); });
+    let at = 0;
+    function stopSong() { audio.pause(); document.querySelectorAll('.playing').forEach(b => b.classList.remove('playing')); }
+    function show(n) {
+      at = Math.max(0, Math.min(beats.length - 1, n));
+      const [i, b] = beats[at];
+      stopSong();
+      screens.forEach((s, k) => {
+        s.classList.toggle('on', k === i); s.classList.toggle('reveal', k === i && b > 0);
+        const v = s.querySelector('video');
+        if (v) { if (k === i) v.play().catch(() => {}); else v.pause(); }
+        ol.children[k].className = k === i ? 'now' : '';
+      });
+      back.disabled = at === 0; next.disabled = at === beats.length - 1;
+    }
+    back.onclick = () => show(at - 1); next.onclick = () => show(at + 1);
+    document.addEventListener('keydown', e => { if (e.key === 'ArrowRight') show(at + 1); if (e.key === 'ArrowLeft') show(at - 1); });
+    document.querySelectorAll('.songs button').forEach(b => b.onclick = () => {
+      const was = b.classList.contains('playing'); stopSong();
+      if (!was) { audio.src = b.dataset.src; audio.play(); b.classList.add('playing'); }
+    });
+    audio.onended = stopSong;
+    document.querySelectorAll('[data-utc]').forEach(e => { const d = new Date(e.dataset.utc);
+      e.textContent = (d > new Date() ? 'Scheduled for ' : 'Went live ') + d.toLocaleString([], { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }); });
+    show(0);
+  </script>
+</body>
+</html>

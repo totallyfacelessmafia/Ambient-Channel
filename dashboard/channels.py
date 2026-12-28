@@ -372,7 +372,7 @@ def migrate_from_singleton() -> str | None:
     if _CHANNELS_FILE.exists():
         return None   # already migrated
 
-    dashboard_dir = Path(__file__).parent
+    dashboard_dir = _CHANNELS_FILE.parent   # follows the store, so a test never reaches the real folder
     profile_file  = dashboard_dir / "channel_profile.json"
 
     # Load existing singleton profile (or use blank defaults)

@@ -97,6 +97,7 @@ def _is_operator() -> bool:
 ASSET_DIRS = [
     Path(__file__).parent.parent / "images" / "generated",
     Path(__file__).parent.parent / "Edited Videos",
+    Path(__file__).parent.parent / "Edited Videos" / "remake",   # finished videos remade with other songs
 ]
 
 MUSIC_DIR = Path(__file__).parent.parent / "music"
@@ -1232,6 +1233,44 @@ def project_detail(pid):
                            song_total=song_total,
                            default_loop_model=branding.loop_value(_default_loop_model(project), _user),
                            tt_candidates=tt_candidates, music=music)
+
+
+def _picked_picture(raw: str, pictures: list) -> int:
+    """Which of the pictures became the video: the one closest to the master."""
+    from PIL import Image, ImageChops, ImageStat
+    small = lambda f: Image.open(f).convert("RGB").resize((48, 27))
+    master = small(raw)
+    return min(range(len(pictures)),
+               key=lambda i: sum(ImageStat.Stat(ImageChops.difference(master, small(pictures[i]))).mean))
+
+
+@app.route("/project/<pid>/walkthrough")
+@auth.login_required
+def project_walkthrough(pid):
+    """A finished video, screen by screen, for filming a demo. It only shows
+    files that exist: nothing on it makes, changes or uploads anything."""
+    project = state.get_project(pid)
+    if project is None:
+        abort(404)
+    files = project.get("files") or {}
+    raw = files.get("raw_image") or ""
+    pictures = sorted(Path(raw).parent.glob(f"{pid}_candidate_*.jpg")) if raw else []
+    loop = files.get("loop") or files.get("loop_a")
+    needed = [raw, files.get("background"), files.get("thumbnail"), loop, files.get("final_video")]
+    if not pictures or not all(f and os.path.isfile(f) for f in needed):
+        abort(404)
+    url = lambda f: url_for("serve_file", fp=_fname(f))
+    picked, seo = _picked_picture(raw, pictures), project.get("seo") or {}
+    return render_template("walkthrough.html", w={
+        "title": project.get("title", ""),
+        "pictures": [{"url": url(f), "picked": i == picked} for i, f in enumerate(pictures)],
+        "background": url(files["background"]), "thumbnail": url(files["thumbnail"]),
+        "loop": url(loop), "video": url(files["final_video"]),
+        "songs": [{"name": Path(_fname(f)).stem, "url": url(f)}
+                  for f in (project.get("song_config") or {}).get("songs") or []],
+        "seo_title": seo.get("title") or project.get("title", ""),
+        "description": (seo.get("description") or "").strip().split("\n")[0],
+        "publish_at": (project.get("youtube") or {}).get("scheduled_publish_at") or ""})
 
 
 # ---------------------------------------------------------------------------
