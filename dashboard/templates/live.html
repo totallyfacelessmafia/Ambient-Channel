@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Live · AmbiHub{% endblock %}
+
+{% block content %}
+<div class="sched-page">
+  <div class="mv-head"><h1>Live</h1></div>
+  <p class="sched-lede">One YouTube stream that plays a scene and your music around the clock, from this computer.</p>
+
+  {% if not youtube_connected %}
+  <div class="hv-errbar glass">YouTube is not connected for this channel.
+    <a href="{{ url_for('oauth_start') }}">Connect YouTube</a> first.</div>
+  {% endif %}
+
+  <div class="sched-status glass">
+    <div class="sched-summary" id="lv-state" role="status"></div>
+    <a id="lv-link" class="hidden" target="_blank" rel="noopener">Open on YouTube</a>
+    <button type="button" class="btn btn-ghost hidden" id="lv-stop">Stop stream</button>
+  </div>
+  <div class="sched-hint" id="lv-detail"></div>
+
+  <section class="glass sched-card" id="lv-form" style="margin-top:14px">
+    <h2>Start a stream</h2>
+    <div class="sched-field">
+      <label class="sched-label" for="lv-scene">Scene</label>
+      <select id="lv-scene" class="form-select">
+        {% for s in scenes %}<option value="{{ s.file }}">{{ s.label }}</option>{% endfor %}
+      </select>
+      <video id="lv-preview" muted loop autoplay playsinline style="width:100%;border-radius:10px;margin-top:10px"></video>
+      <div class="sched-hint">A new scene is sharpened first, which takes about 20 minutes.</div>
+    </div>
+    <div class="sched-field">
+      <label class="sched-label" for="lv-title">Title</label>
+      <input type="text" id="lv-title" class="form-select" maxlength="100" value="{{ title }}" style="width:100%">
+    </div>
+    <div class="sched-field">
+      <label class="sched-label" for="lv-privacy">Who can see it</label>
+      <select id="lv-privacy" class="form-select">
+        <option value="private">Only you (private test)</option>
+        <option value="unlisted">Anyone with the link</option>
+        <option value="public">Everyone (public)</option>
+      </select>
+    </div>
+    <div class="sched-field">
+      <label class="sched-label" for="lv-hours">How long</label>
+      <select id="lv-hours" class="form-select">
+        <option value="24">24 hours</option>
+        <option value="11">11 hours</option>
+        <option value="0">Until I stop it</option>
+      </select>
+    </div>
+    <div class="sched-field">
+      <label class="sched-label" for="lv-songs">Music</label>
+      <select id="lv-songs" class="form-select">
+        <option value="all">All songs in the library ({{ every }})</option>
+        {% if own %}<option value="made_here">Only songs made in AmbiHub ({{ own }})</option>{% endif %}
+      </select>
+    </div>
+    <button type="button" class="btn btn-primary" id="lv-start"{% if not youtube_connected %} disabled{% endif %}>Start stream</button>
+    <span class="sched-saved" id="lv-note" role="status"></span>
+  </section>
+</div>
+<script>
+(function () {
+  var CID = {{ cid|tojson }}, view = {{ view|tojson }};
+  function $(id) { return document.getElementById(id); }
+  function when(iso) { return new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); }
+  var NAMES = { waiting: 'Waiting for the live service', starting: 'Starting', preparing: 'Preparing the scene',
+                connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting', ended: 'Last stream ended', failed: 'Last stream failed' };
+  function draw(v) {
+    var onAir = v.state === 'live' && v.live_since, s = NAMES[v.state] || 'Not streaming';
+    if (v.state === 'live' && !v.live_since) s = 'Connecting';
+    if (onAir) s = 'Live (' + v.privacy + ') · ' + (v.viewers || 0) + ' watching';
+    if (v.stopping) s = 'Stopping';
+    if (v.stale) s = 'The live service is not responding';
+    $('lv-state').textContent = s;
+    var d = [];
+    if (v.active && v.live_since) d.push('On air since ' + when(v.live_since));
+    if (v.active && v.hours) d.push(v.hours + '-hour run');
+    if (v.active && v.playing) d.push('Playing ' + v.playing);
+    if (v.youtube && v.active && v.youtube.health) d.push('YouTube connection: ' + (v.youtube.health === 'noData' ? 'no data' : v.youtube.health));
+    if (v.state && v.reconnects != null) d.push(v.reconnects + (v.reconnects === 1 ? ' reconnect' : ' reconnects'));
+    if (v.average_7d != null) d.push('Average ' + v.average_7d + ' watching');
+    if (!v.active && v.reason) d.push(v.reason);
+    if (v.active && v.state === 'reconnecting' && v.last_problem) d.push(v.last_problem);
+    $('lv-detail').textContent = d.join(' · ');
+    $('lv-stop').classList.toggle('hidden', !v.active || v.stopping);
+    $('lv-form').classList.toggle('hidden', v.active);
+    $('lv-link').classList.toggle('hidden', !v.broadcast_id);
+    if (v.broadcast_id) $('lv-link').href = 'https://studio.youtube.com/video/' + v.broadcast_id + '/livestreaming';
+  }
+  function refresh() {
+    return fetch('/api/live/' + CID + '/status').then(function (r) { return r.json(); }).then(function (v) { if (v.ok) draw(v); }).catch(function () {});
+  }
+  function preview() { $('lv-preview').src = '/files/' + encodeURIComponent($('lv-scene').value); }
+  function post(action, fd) { return fetch('/api/live/' + CID + '/' + action, { method: 'POST', body: fd }).then(function (r) { return r.json(); }); }
+  $('lv-scene').onchange = preview;
+  $('lv-stop').onclick = function () {
+    if (confirm('Stop the stream? A new one starts from zero viewers.')) post('stop').then(refresh);
+  };
+  $('lv-start').onclick = function () {
+    var p = $('lv-privacy').value, fd = new FormData(), note = $('lv-note');
+    if (p === 'public' && !confirm('Go live to everyone on YouTube?\n\n' + $('lv-title').value)) return;
+    ['scene', 'title', 'privacy', 'hours', 'songs'].forEach(function (k) { fd.append(k, $('lv-' + k).value); });
+    note.textContent = '';
+    post('start', fd).then(function (j) { if (!j.ok) note.textContent = j.error; refresh(); })
+      .catch(function () { note.textContent = 'Could not reach the server. Nothing was started.'; });
+  };
+  if ($('lv-scene').value) preview();
+  draw(view); setInterval(refresh, 10000);
+})();
+</script>
+{% endblock %}

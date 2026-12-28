@@ -211,11 +211,13 @@ def pick_lead(leads: list, recent_titles: list, scene: str = "") -> str:
 
 
 def _recent_titles(cid: str, skip_pid: str = "") -> list:
-    """This channel's video titles, newest first, not counting skip_pid."""
+    """This channel's video titles, newest first, not counting skip_pid nor
+    anything that comes out after it (a video can be remade out of order)."""
     import state
+    mine = (state.get_project(skip_pid) or {}).get("scheduled_date") or "" if skip_pid else ""
     rows = []
     for p in state.projects_for_channel(cid):
-        if p.get("id") == skip_pid:
+        if p.get("id") == skip_pid or (mine and (p.get("scheduled_date") or "") > mine):
             continue
         title = ((p.get("seo") or {}).get("title") or "").strip()
         if title:

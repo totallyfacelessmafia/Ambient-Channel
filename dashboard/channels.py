@@ -50,6 +50,7 @@ def _channel_default() -> dict:
         "channel_thumbnails": [],
         "subtitle":           "",
         "music_style":        "electronic, ambient, deep, slow, warm, instrumental",
+        "song_approval":      False,       # new songs wait for the owner on the Songs page
         "overlay_style":      "default",  # "default" | "minimal" | "none"
         "logo_filename":      "",          # PNG or GIF filename in logos/<cid>/
         "thumb_text":         {},          # this channel's thumbnail phrase list (thumb_text.py)

@@ -124,10 +124,12 @@ def candidate_songs(pid: str) -> list:
     songs   = (project.get("song_config") or {}).get("songs") or []
     already = {_song_key(c.get("song", "")) for c in (project.get("tiktok_cuts") or [])}
     usage   = song_usage(cid)
+    import music_library as ml
+    tracks  = ml.load(cid)["tracks"] if cid else {}
     out = []
     for i, s in enumerate(songs):
         r = _resolve(s)
-        if not r or _song_key(s) in already:
+        if not r or _song_key(s) in already or not ml.may_use(tracks.get(r.name)):
             continue
         out.append({"song": str(r), "track": clean_track_name(s),
                     "used_before": usage[_song_key(s)], "index": i})

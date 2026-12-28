@@ -243,6 +243,47 @@ check("a leftover loop that failed its check is replaced", ok and calls["loop"] 
 ok, p = run([], candidate_images=["x"], step=3, files={"background": str(tmp / "bg.jpg"), "loop_a": str(good), "loop": str(good)})
 check("a loop a person approved is never second-guessed", ok and calls["loop"] == 0 and calls["ambient"] == 0)
 
+# a picture whose clips are all rejected is changed once, then the video is held
+import channel_manager as cm_t
+real_swap = cm_t.swap_still_picture
+swaps = []
+def f_swap(pid, log=print):
+    swaps.append(pid); state.update_project(pid, loop_picture_rejected=False); return {"ok": True}
+cm_t.swap_still_picture = f_swap
+ok, p = run([False, False, True])
+check("two rejected clips change the picture and the new one is used", ok and calls["loop"] == 3 and len(swaps) == 1, (calls, swaps))
+check("every clip is paid for in the ledger", len(loop_entries(p)) == 3)
+swaps.clear(); ok, p = run([False] * 4)
+check("only one other picture is tried, then it is held", not ok and calls["loop"] == 4 and len(swaps) == 1
+      and p["autopilot_state"] == "held", (calls, swaps))
+swaps.clear(); calls["loop"] = 0; script["verdicts"] = [True]
+state.update_project(p["id"], autopilot_state="interrupted", autopilot_attempts=0)
+ok = ap.run_project(p["id"])
+check("a held video started again begins with another picture", ok and len(swaps) == 1 and calls["loop"] == 1, (calls, swaps))
+swaps.clear(); ok, p = run(["error", "error"])
+check("the video model failing is no reason to change the picture", not ok and not swaps and calls["loop"] == 2, (calls, swaps))
+cm_t.swap_still_picture = lambda pid, log=print: {"ok": False, "issues": ["Too dark."]}
+ok, p = run([False, False])
+check("a new picture that fails its own check holds the video", not ok and calls["loop"] == 2
+      and any("HOLD at the image check" in l for l in p["task"]["log"]))
+cm_t.swap_still_picture = real_swap
+
+# the real swap, on a channel with the manager on and faked pictures
+keep = cm_t._next_image, cm_t._rebuild_from_raw, cm_t.image_gate, cm_t.settings
+cm_t.settings = lambda chan: {"enabled": True, "min_brightness": 0}
+cm_t._next_image = lambda pid, cid, tried, log: tried.append("generated") or True
+cm_t._rebuild_from_raw = lambda pid: None
+cm_t.image_gate = lambda pid, log=print: {"ok": True}
+q = state.create_project()
+state.update_project(q["id"], channel_id=cid_r, manager={"image": {"ok": False, "released": True}},
+                     loop_motion={"image": "x_raw.jpg", "motion": ["old waves"]}, loop_checks={"a": {"ok": False}},
+                     files={"loop_a": "old.mp4"}, loop_picture_rejected=True)
+v = cm_t.swap_still_picture(q["id"], log=lambda m: None); q = state.get_project(q["id"])
+check("the swap forgets the old picture's motion plan, clip, verdict and release", v["ok"] and not q["loop_motion"]["motion"]
+      and not q["loop_checks"]["a"] and not q["files"]["loop_a"] and not q["manager"]["image"] and not q["loop_picture_rejected"], q)
+check("fresh pictures are in the ledger", [e["stage"] for e in q["ledger"]] == ["images"])
+cm_t._next_image, cm_t._rebuild_from_raw, cm_t.image_gate, cm_t.settings = keep
+
 cid_sr = mk_channel("starter@x.test", "Starter Run", fresh_tracks=0)
 for old in state.projects_for_channel(cid_st):               # free the Starter quota used in C
     state.delete_project(old["id"])

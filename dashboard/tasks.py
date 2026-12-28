@@ -940,6 +940,10 @@ def _ensure_tracks(pid: str, cid: str, song_count: int) -> tuple[list[Path], int
     if short <= 0:
         return have, song_count
 
+    if ml.approval_on(cid):      # a new song could not be used anyway until the owner hears it
+        raise RuntimeError(f"{name} has {len(have)} approved song(s) but this video needs {song_count}. "
+                           f"Approve or add {short} more on the Songs page, or make the video shorter.")
+
     plan = tiers.shortfall_plan(owner, pid, cid, short) if owner else [("video", short)]
     planned = sum(n for _, n in plan)
     if planned < short:

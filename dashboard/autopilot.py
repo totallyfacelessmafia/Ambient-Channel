@@ -575,7 +575,28 @@ def _run_project_inner(pid: str) -> bool:
         why = ""
         if accepted:
             tasks._log(pid, "AUTOPILOT: the existing loop already passed its check, so it is used.")
-        for attempt in (() if accepted else (1, 2)):
+        rejected = False    # the last clip came back and failed its check
+        attempts = LOOP_TRIES * (1 + LOOP_PICTURE_SWAPS)
+        if not accepted and project.get("loop_picture_rejected"):
+            # Held here before and started again: begin with another picture.
+            verdict = cm.swap_still_picture(pid, log=lambda m: tasks._log(pid, m))
+            if verdict is not None and not verdict["ok"]:
+                cm.hold(pid, "image", verdict)
+                return False
+        for attempt in (() if accepted else range(1, attempts + 1)):
+            if attempt > 1 and (attempt - 1) % LOOP_TRIES == 0:
+                # Two rejected clips from one picture usually mean the picture
+                # is the problem (too little water in view), so a third try on
+                # it is money wasted: change the picture instead.
+                if not rejected:
+                    break
+                verdict = cm.swap_still_picture(pid, log=lambda m: tasks._log(pid, m))
+                if verdict is None:
+                    break
+                if not verdict["ok"]:
+                    cm.hold(pid, "image", verdict)
+                    return False
+            rejected = False
             if _stage(pid, "loop", tasks._run_step2_slot, (pid, "a", model), 2) != "ok":
                 detail = credit_problem(pid)
                 if detail:
@@ -591,12 +612,14 @@ def _run_project_inner(pid: str) -> bool:
             if check.get("ok") is True:
                 accepted = True
                 break
+            rejected = True
             why = check.get("summary") or "the loop check did not pass"
             tasks._log(pid, f"AUTOPILOT: loop attempt {attempt} rejected: {why}")
         if not accepted:
             # A still image is not a video (owner, 2026-10-30): no still-image
             # fallback on an unattended run. The owner sees why and can release.
-            cm.hold(pid, "loop", {"issues": [f"No usable animated loop after two tries: {why}"]})
+            state.update_project(pid, loop_picture_rejected=rejected)
+            cm.hold(pid, "loop", {"issues": [f"No usable animated loop after {attempt} tries: {why}"]})
             return False
         project = state.get_project(pid)
         chosen = project["files"].get("loop_a")
@@ -617,6 +640,9 @@ def _run_project_inner(pid: str) -> bool:
     # finished render, they'd just be spend into the pool.
     fresh = int(cfg.get("fresh_tracks", 5) or 0)
     owner = chan.get("owner", "")
+    if fresh > 0 and ml.approval_on(chan.get("id", "") or (state.get_project(pid) or {}).get("channel_id", "")):
+        tasks._log(pid, "AUTOPILOT: new songs wait for approval on this channel, so this video uses approved songs.")
+        fresh = 0
     if fresh > 0 and owner:
         # The plan's per-video allowance wins over the channel setting; tracks
         # the shortfall guard generates at render time count against it too.
@@ -634,11 +660,10 @@ def _run_project_inner(pid: str) -> bool:
     if (fresh > 0 and not project.get("autopilot_music_done")
             and not project.get("files", {}).get("final_video")):
         import seo_generator as sg
-        prompt = chan.get("music_style") or "ambient, deep, slow, instrumental"
-        try:
-            prompt = sg.build_music_prompt(state.get_project(pid).get("title") or "Deep Focus")
-        except Exception:
-            pass
+        # The channel's own style decides. It used to be overwritten by a prompt
+        # picked from words in the video title ("calm" meant guitar and piano,
+        # the usual one said "no beats"), which made songs that did not belong.
+        prompt = chan.get("music_style") or sg.build_music_prompt(project.get("title") or "Deep Focus")
         # The generator writes the ledger entry itself, for the tracks actually saved.
         if _stage(pid, "music", tasks._run_step2b_stable_audio,
                   (pid, prompt, fresh, owner), "2b_stable_audio") != "ok":
@@ -852,6 +877,8 @@ def upcoming(cfg: dict, count: int = 6, now: datetime | None = None) -> list:
 
 
 MAKE_AHEAD_MAX_DAYS = 45
+LOOP_TRIES         = 2    # clips paid for per picture
+LOOP_PICTURE_SWAPS = 1    # other pictures tried when a picture's clips are all rejected
 
 
 def _make_ahead_date(cfg: dict):

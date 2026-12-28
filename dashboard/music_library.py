@@ -25,7 +25,7 @@ from pathlib import Path
 
 import channels as _ch
 
-_lock = threading.Lock()
+_lock = threading.RLock()   # upload_song holds it while it adds the record
 
 # Stable Audio 2.5 via fal.ai: $0.20 per generation, up to 190 s per track.
 # Measured 2026-07-17: a track takes 12 to 14 s end to end, sequential.
@@ -194,6 +194,23 @@ def _record(source: str = "library", cost: float = 0.0, triggered_by: str = "",
     }
 
 
+def approval_on(cid: str) -> bool:
+    """The owner hears every new song before a video may use it."""
+    return bool((_ch.get_channel(cid) or {}).get("song_approval")) if cid else False
+
+
+def _new_record(cid: str, *args, **kw) -> dict:
+    """A record for a song that just arrived. With approval on it starts as
+    review = "new" and stays out of videos until the owner keeps it:
+      new    not checked yet        ready  passed the check, waiting for the owner
+      held   the check found a problem     kept  approved by the owner
+    Songs without the field were in the library before approval was turned on."""
+    rec = _record(*args, **kw)
+    if approval_on(cid):
+        rec["review"] = "new"
+    return rec
+
+
 def load(cid: str) -> dict:
     f = _file(cid)
     data = _default()
@@ -252,7 +269,7 @@ def scan(cid: str, default_source: str = "library") -> dict:
         changed = False
         for name in sorted(names):
             if name not in data["tracks"]:
-                data["tracks"][name] = _record(source=default_source)
+                data["tracks"][name] = _new_record(cid, source=default_source)
                 changed = True
         for name in list(data["tracks"]):
             if name not in names:
@@ -286,8 +303,8 @@ def add_generated(cid: str, path, *, source: str = "stable_audio",
     """Record one freshly generated track and bump the channel's totals."""
     with _lock:
         data = load(cid)
-        data["tracks"][Path(path).name] = _record(
-            source, cost, triggered_by, project_id, allowance, duration_sec, seed)
+        data["tracks"][Path(path).name] = _new_record(
+            cid, source, cost, triggered_by, project_id, allowance, duration_sec, seed)
         data["generated_count"] = int(data.get("generated_count") or 0) + 1
         data["generated_cost_usd"] = round(
             float(data.get("generated_cost_usd") or 0.0) + float(cost), 2)
@@ -301,8 +318,8 @@ def add_uploaded(cid: str, path, *, triggered_by: str = "") -> None:
     auditable: the library shows what was generated and what was uploaded)."""
     with _lock:
         data = load(cid)
-        data["tracks"][Path(path).name] = _record(
-            "upload", 0.0, triggered_by, "", "")
+        data["tracks"][Path(path).name] = _new_record(
+            cid, "upload", 0.0, triggered_by, "", "")
         _save(cid, data)
 
 
@@ -355,10 +372,50 @@ def blocked(cid: str) -> dict:
     return {n: r.get("block_reason", "") for n, r in load(cid)["tracks"].items() if r.get("blocked")}
 
 
+WAITING = ("new", "ready", "held")
+
+
+def may_use(rec: dict | None) -> bool:
+    """Not set aside, and not waiting for the owner to hear it."""
+    rec = rec or {}
+    return not rec.get("blocked") and rec.get("review") not in WAITING
+
+
 def usable_files(cid: str) -> list[Path]:
-    """Tracks a video may use: the library's files minus blocked ones."""
-    out = blocked(cid)
-    return [p for p in track_files(cid) if p.name not in out]
+    """Tracks a video may use: the library's files minus those set aside or
+    still waiting for the owner. With approval on, a file nobody has indexed
+    yet counts as waiting."""
+    if not cid:
+        return []
+    tracks, strict = load(cid)["tracks"], approval_on(cid)
+    return [p for p in track_files(cid)
+            if may_use(tracks.get(p.name)) and not (strict and p.name not in tracks)]
+
+
+def waiting(cid: str) -> list[str]:
+    """Songs the owner has not decided on, newest first."""
+    rows = [(r.get("created_at") or "", n) for n, r in load(cid)["tracks"].items()
+            if r.get("review") in WAITING and not r.get("blocked")] if cid else []
+    return [n for _, n in sorted(rows, reverse=True)]
+
+
+def set_fields(cid: str, filename: str, only_if: str = "", **fields) -> bool:
+    """Update one song's record. only_if: skip unless review is still that,
+    so a slow check never overwrites what the owner just decided."""
+    with _lock:
+        data = load(cid)
+        rec = data["tracks"].get(Path(filename).name)
+        if rec is None or (only_if and rec.get("review") != only_if):
+            return False
+        rec.update(fields)
+        _save(cid, data)
+        return True
+
+
+def keep(cid: str, filename: str) -> bool:
+    """The owner heard it and wants it: videos may use it from now on."""
+    return set_fields(cid, filename, review="kept", blocked=False,
+                      reviewed_at=datetime.now().isoformat(timespec="seconds"))
 
 
 def remove(cid: str, filename: str) -> None:

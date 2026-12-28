@@ -536,8 +536,9 @@ def _lru(cid: str, pool: list, skip_pid: str = "") -> str:
     return next((t for t in order if t in pool), pool[0] if pool else "")
 
 
-def pick(cid: str, image_path, skip_pid: str = "", log=print) -> dict:
-    """The thumbnail text and position for one video.
+def pick(cid: str, image_path, skip_pid: str = "", log=print, avoid=()) -> dict:
+    """The thumbnail text and position for one video. avoid: words already
+    turned down for this video, never chosen again for it.
     Returns {"text", "position", "source": "writer"|"rotation", "new": bool,
              "why": str, "cost_usd": float}. Never raises: without a writer it
     rotates through the approved list."""
@@ -567,7 +568,10 @@ def pick(cid: str, image_path, skip_pid: str = "", log=print) -> dict:
     # Keep at least a third of the list in play so a short list still rotates.
     window = min(RECENT, max(0, len(texts) - max(1, len(texts) // 3)))
     recent_keys = {_key(t) for t in recent(cid, n=window, skip_pid=skip_pid)}
+    avoid_keys = {_key(t) for t in avoid}
+    texts = [t for t in texts if _key(t) not in avoid_keys] or texts
     pool = [t for t in texts if _key(t) not in recent_keys] or texts
+    recent_keys |= avoid_keys
     titles = _in_recent_titles(cid, skip_pid)
     pool = [t for t in pool if not _titled_already(t, titles)] or pool   # a short list still rotates
 

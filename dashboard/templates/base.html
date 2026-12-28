@@ -50,6 +50,12 @@
            href="{{ url_for('my_videos') }}"><span class="ico">▸</span> My Videos</a>
         <a class="side-item {% if request.endpoint == 'schedule_page' %}active{% endif %}"
            href="{{ url_for('schedule_page') }}"><span class="ico">◷</span> Schedule</a>
+        <a class="side-item {% if request.endpoint == 'songs_page' %}active{% endif %}"
+           href="{{ url_for('songs_page') }}"><span class="ico">♪</span> Songs</a>
+        {% if g.is_operator %}
+        <a class="side-item {% if request.endpoint == 'live_page' %}active{% endif %}"
+           href="{{ url_for('live_page') }}"><span class="ico">◉</span> Live</a>
+        {% endif %}
         <a class="side-item {% if request.endpoint == 'research_page' %}active{% endif %}"
            href="{{ url_for('research_page') }}"><span class="ico">◎</span> Research
           {% if g.research_unseen > 0 %}<span class="nav-badge">{{ g.research_unseen }}</span>{% endif %}</a>

@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Songs · AmbiHub{% endblock %}
+
+{% block content %}
+<style>
+  .sg-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:12px 0; border-top:1px solid rgba(255,255,255,.08); }
+  .sg-row:first-child { border-top:0; }
+  .sg-name { flex:1 1 200px; min-width:0; overflow-wrap:anywhere; }
+  .sg-name small { display:block; margin-top:3px; opacity:.7; }
+  .sg-row audio { flex:1 1 260px; min-width:0; height:36px; }
+  .sg-acts { display:flex; gap:8px; }
+  .sg-page details { margin-top:14px; } .sg-page summary { cursor:pointer; padding:4px 0; }
+</style>
+<div class="sched-page sg-page">
+  <div class="mv-head"><h1>Songs</h1></div>
+  <p class="sched-lede">New songs wait here until you keep them. No video uses a song you have not kept.</p>
+
+  <div class="sched-status glass">
+    <div class="sched-summary" id="sg-sum" role="status"></div>
+    <button type="button" class="btn btn-ghost" id="sg-add">Add songs</button>
+    <input type="file" id="sg-file" accept=".mp3,audio/mpeg" multiple class="hidden" aria-label="Song files">
+  </div>
+  <div class="sched-hint" id="sg-note" role="status"></div>
+
+  <section class="glass sched-card" style="margin-top:14px">
+    <h2>Waiting for you</h2>
+    <div id="sg-ready"></div>
+  </section>
+  <details class="glass sched-card" id="sg-held-box"><summary id="sg-held-h"></summary><div id="sg-held"></div></details>
+  <details class="glass sched-card"><summary id="sg-in-h"></summary><div id="sg-in"></div></details>
+  <details class="glass sched-card"><summary id="sg-out-h"></summary><div id="sg-out"></div></details>
+</div>
+<script>
+(function () {
+  var last = '', timer;
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  function n(count, word) { return count + ' ' + word + (count === 1 ? '' : 's'); }
+  function act(name, what) {
+    return fetch('/api/songs/' + encodeURIComponent(name) + '/' + what, { method: 'POST' }).then(function (r) { return r.json(); })
+      .then(function (j) { $('sg-note').textContent = j.ok ? '' : j.error; return refresh(); })
+      .catch(function () { $('sg-note').textContent = 'Could not reach the server. Nothing changed.'; });
+  }
+  function row(s, buttons) {
+    var r = el('div', 'sg-row'), a = el('audio'), b = el('div', 'sg-acts'), name = el('div', 'sg-name', s.title);
+    r.dataset.name = s.name;
+    if (s.note) name.appendChild(el('small', '', s.note));
+    a.controls = true; a.preload = 'none'; a.src = '/api/songs/' + encodeURIComponent(s.name); a.setAttribute('aria-label', s.title);
+    a.onplay = function () { document.querySelectorAll('.sg-page audio').forEach(function (x) { if (x !== a) x.pause(); }); };
+    buttons.forEach(function (x) {
+      var k = el('button', 'btn ' + (x[2] || 'btn-ghost'), x[0]); k.type = 'button';
+      k.setAttribute('aria-label', x[0] + ' ' + s.title);
+      k.onclick = function () { k.disabled = true; act(s.name, x[1]).then(function () { k.disabled = false; }); };
+      b.appendChild(k);
+    });
+    r.append(name, a, b); return r;
+  }
+  function fill(id, list, buttons, empty) {
+    var box = $(id), old = {};                         // rows are reused so a playing song keeps playing
+    box.querySelectorAll('.sg-row').forEach(function (r) { old[r.dataset.name] = r; });
+    var rows = list.map(function (s) { return old[s.name] || row(s, buttons); });
+    if (!rows.length) rows = [el('p', 'sched-hint', empty)];
+    var same = rows.length === box.children.length && rows.every(function (r, i) { return r === box.children[i]; });
+    if (!same) box.replaceChildren.apply(box, rows);
+  }
+  function draw(v) {
+    var key = JSON.stringify(v); if (key === last) return; last = key;
+    $('sg-sum').textContent = n(v.in_use.length, 'song') + ' in use · ' + v.ready.length + ' waiting for you'
+      + (v.checking ? ' · checking ' + v.checking : '');
+    fill('sg-ready', v.ready, [['Keep', 'keep', 'btn-primary'], ['Reject', 'reject']], v.checking ? 'Checking new songs.' : 'Nothing is waiting.');
+    $('sg-held-box').classList.toggle('hidden', !v.held.length);
+    $('sg-held-h').textContent = 'Failed the check (' + v.held.length + ')';
+    fill('sg-held', v.held, [['Keep anyway', 'keep'], ['Reject', 'reject']], '');
+    $('sg-in-h').textContent = 'In use (' + v.in_use.length + ')';
+    fill('sg-in', v.in_use, [['Set aside', 'reject']], 'No songs yet.');
+    $('sg-out-h').textContent = 'Set aside (' + v.out.length + ')';
+    fill('sg-out', v.out, [['Put back in line', 'restore']], 'Nothing is set aside.');
+    clearTimeout(timer); if (v.checking) timer = setTimeout(refresh, 5000);
+  }
+  function refresh() {
+    clearTimeout(timer);
+    return fetch('/api/songs/review').then(function (r) { return r.json(); }).then(function (v) {
+      if (v.ok) { draw(v); if (v.checking) timer = setTimeout(refresh, 5000); } })
+      .catch(function () { timer = setTimeout(refresh, 15000); });
+  }
+  $('sg-add').onclick = function () { $('sg-file').click(); };
+  $('sg-file').onchange = function () {
+    var files = Array.from(this.files), added = 0, bad = []; this.value = '';
+    files.reduce(function (p, f) {                     // one at a time, so one bad file never loses the rest
+      return p.then(function () {
+        $('sg-note').textContent = 'Adding ' + f.name;
+        var fd = new FormData(); fd.append('song', f);
+        return fetch('/api/songs/upload', { method: 'POST', body: fd }).then(function (r) { return r.json(); })
+          .then(function (j) { if (j.ok) added++; else bad.push(f.name + ': ' + j.error); })
+          .catch(function () { bad.push(f.name + ': could not be sent'); });
+      });
+    }, Promise.resolve()).then(function () {
+      $('sg-note').textContent = [added ? n(added, 'song') + ' added' : ''].concat(bad).filter(Boolean).join(' · '); refresh();
+    });
+  };
+  draw({{ view|tojson }}); refresh();
+})();
+</script>
+{% endblock %}

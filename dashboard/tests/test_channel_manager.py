@@ -80,7 +80,7 @@ def scripted(system, content, schema, label, log=print):
     if isinstance(v, Exception):
         raise v
     if schema is cm.ImageVerdict:
-        return cm.ImageVerdict(ok=v["ok"], desk_in_foreground=True, matches_brief=v.get("brief", v["ok"]),
+        return cm.ImageVerdict(ok=v["ok"], desk_in_foreground=v.get("desk", True), matches_brief=v.get("brief", v["ok"]),
                                text_matches_image=v.get("text", True),
                                too_similar_to_recent=v.get("similar", False), problems=v.get("problems", [])), 0.05
     if schema is cm.MotionPlan:
@@ -161,6 +161,23 @@ verdicts[:] = [{"ok": False, "brief": True, "text": False, "problems": ["LATE NI
 v = cm.image_gate(pid_o, log=lambda m: None); p = state.get_project(pid_o)
 check("planned words stay and the picture changes instead", v["ok"] and p["title"] == "Late Night"
       and Path(p["files"]["raw_image"]).read_bytes() != raw_before, (v, p["title"]))
+
+# false words are replaced, whatever else is wrong (2027-01-25 was held on "Night Shift" over dusk pictures)
+pid_q = mk_video(cid, scene("v13.jpg"), text="Late Shift", day="2026-11-17")
+raw_before = Path(state.get_project(pid_q)["files"]["raw_image"]).read_bytes()
+verdicts[:] = [{"ok": False, "brief": True, "desk": False, "text": False, "problems": ["LATE SHIFT on a dusk picture."]}, {"ok": True}]
+v = cm.image_gate(pid_q, log=lambda m: None); q = state.get_project(pid_q)
+check("a good picture is kept when only its words are false", v["ok"] and q["title"] != "Late Shift"
+      and Path(q["files"]["raw_image"]).read_bytes() == raw_before, (v, q["title"]))
+il.add_batch(cid, "words", [scene("pool_4.jpg", level=135)])
+pid_r = mk_video(cid, scene("v14.jpg"), text="Late Shift", day="2026-11-18")
+raw_before = Path(state.get_project(pid_r)["files"]["raw_image"]).read_bytes()
+verdicts[:] = [{"ok": False, "similar": True, "text": False, "problems": ["Same view, and the words are false."]}, {"ok": True}]
+v = cm.image_gate(pid_r, log=lambda m: None); r_ = state.get_project(pid_r)
+check("a new picture gets new words when the old ones were false", v["ok"] and r_["title"] != "Late Shift"
+      and Path(r_["files"]["raw_image"]).read_bytes() != raw_before, (v, r_["title"]))
+seen_words = {thumb_text.pick(cid, r_["files"]["raw_image"], log=lambda m: None, avoid=["Pure Focus", "Zero Distractions"])["text"] for _ in range(3)}
+check("words turned down for a video are not picked again", not seen_words & {"Pure Focus", "Zero Distractions"}, seen_words)
 
 # the loop's motion is written for the image, once
 plan1 = cm.motion_plan(pid_o, p["files"]["raw_image"], log=lambda m: None)
@@ -248,6 +265,27 @@ pid_w = mk_video(cid2, scene("u3.jpg"), text="Pure Focus", day="2026-11-04", son
 state.update_project(pid_w, seo={"title": "Deep Focus Music | Pure Focus | Desk (2 Hours)", "description": "Clean."})
 verdicts[:] = [{"ok": False, "problems": ["The frames show a glitch."]}] * 6
 check("a problem words cannot fix is not passed", not cm.upload_gate(pid_w, log=lambda m: None)["ok"])
+
+# a repeated title gets up to three new ones, and each look sees what was turned down
+T = lambda w: f"Deep Focus Music | Pure Focus | {w} (2 Hours)"
+again = lambda w: {"ok": False, "problems": ["Repeats a recent title."], "better_title": T(w)}
+pid_t = mk_video(cid2, scene("u3.jpg"), text="Pure Focus", day="2026-11-04", song_config={"target_minutes": 120})
+state.update_project(pid_t, seo={"title": T("Desk"), "description": "Clean."})
+seen, real_look = [], cm._look_upload
+def spy(chan, project, frames, log):
+    seen.append(list(project.get("titles_turned_down") or [])); return real_look(chan, project, frames, log)
+cm._look_upload = spy
+verdicts[:] = [again("Glass Office"), again("Sea Lamp"), {"ok": True}]
+v = cm.upload_gate(pid_t, log=lambda m: None); t = state.get_project(pid_t)["seo"]["title"]
+check("a second new title is tried when the first still repeats", v["ok"] and "Sea Lamp" in t, (v, t))
+check("each look sees the titles already turned down", [len(x) for x in seen] == [0, 1, 2]
+      and "Glass Office" in seen[2][1], seen)
+check("turned-down titles are not saved on the video", "titles_turned_down" not in state.get_project(pid_t))
+state.update_project(pid_t, seo={"title": T("Desk"), "description": "Clean."}, manager={}); seen.clear()
+verdicts[:] = [again(w) for w in ("One Lamp", "Two Lamps", "Three Lamps", "Four Lamps", "Five Lamps")]
+check("after three new titles the video is held", not cm.upload_gate(pid_t, log=lambda m: None)["ok"]
+      and len(seen) == 4, seen)
+cm._look_upload = real_look; verdicts.clear()
 
 # a render that does not move is not uploaded
 import subprocess

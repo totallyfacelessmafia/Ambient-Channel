@@ -39,6 +39,7 @@ EDGE_SHARE     = 0.015  # black on both opposite sides past this share is a lett
 MAX_ROUNDS     = 5      # fix-and-check rounds per gate before the video is held (pool, fresh batch, text, edges)
 RECENT_LOOKS   = 6      # recent thumbnails shown for "does this look like the others"
 RECENT_TITLES  = 10
+RETITLES       = 3      # new titles tried before a repeated title holds the video
 POOL_TRIES     = 2      # other images tried from the Image Library before generating
 DARK_MARGIN    = 15     # this far under the floor an image is replaced, not brightened: lifting a night scene makes it murky
 DASH           = "—"
@@ -177,8 +178,11 @@ def video_frames(video, out_dir, shares=(0.1, 0.5, 0.9)) -> list:
 # ---------------------------------------------------------------------------
 
 def _others(cid: str, pid: str) -> list:
-    """This channel's other videos, newest first."""
-    rows = [p for p in state.projects_for_channel(cid) if p.get("id") != pid]
+    """This channel's videos that come out before this one, newest first. A video
+    remade while later ones are already scheduled is judged by its own date."""
+    mine = (state.get_project(pid) or {}).get("scheduled_date") or ""
+    rows = [p for p in state.projects_for_channel(cid) if p.get("id") != pid
+            and (not mine or (p.get("scheduled_date") or "") <= mine)]
     return sorted(rows, key=lambda p: (p.get("scheduled_date") or "", p.get("created_at") or ""), reverse=True)
 
 
@@ -249,7 +253,7 @@ Judge:
 - The frames must show the same scene as the thumbnail, with no black bars, glitches or text artefacts.
 - ok: true only when nothing above is a problem.
 - problems: one short plain sentence per problem, for the channel owner. Empty when ok.
-- better_title: when the only problems are in the title, a corrected title; otherwise null. It must follow title_rules: open with title_rules.lead word for word, and where the pattern has {scene}, keep the thumbnail text there word for word, because the title must match the thumbnail. If the repeat is the thumbnail text itself, a new title cannot fix it: say so in problems and leave better_title null.
+- better_title: when the only problems are in the title, a corrected title; otherwise null. It must follow title_rules: open with title_rules.lead word for word, and where the pattern has {scene}, keep the thumbnail text there word for word, because the title must match the thumbnail. If the repeat is the thumbnail text itself, a new title cannot fix it: say so in problems and leave better_title null. Before you return it, check it against every one of recent_titles and titles_turned_down the way you judged this title: its scene words must not follow the wording or the sentence shape of any of them (after "Clifftop Desk Above the Ocean", "Glass Pavilion Above the Sea" is still a repeat). Name something else that is really in the frames.
 - better_description: when a problem is a claim in the description that is not true of the video, the full description again with only those claims corrected to match the frames; otherwise null. Keep everything else word for word, including the chapter list.
 - A title word that is not true of the frames (weather, time of day, place) is a title problem: give better_title with only that word or phrase corrected."""
 
@@ -313,7 +317,8 @@ def _look_upload(chan, project, frames, log) -> tuple:
                    "title_rules": sr.title_rules(chan, project),
                    "title": seo.get("title", ""),
                    "description": seo.get("description", ""),
-                   "recent_titles": [t for t in titles if t][:RECENT_TITLES]})},
+                   "recent_titles": [t for t in titles if t][:RECENT_TITLES],
+                   "titles_turned_down": project.get("titles_turned_down") or []})},
                {"type": "text", "text": "Thumbnail:"},
                tt._image_block(Path(project["files"]["thumbnail"]).read_bytes())]
     if frames:
@@ -374,7 +379,7 @@ def _measured_image_issues(pid: str, chan: dict) -> list:
 def _next_image(pid: str, cid: str, tried: list, log) -> bool:
     """Swap in another scene: the next unused Image Library image, else one fresh batch."""
     import image_library as il
-    if sum(1 for t in tried if t != "generated") < POOL_TRIES:
+    if sum(1 for t in tried if t != "generated" and not t.startswith("words:")) < POOL_TRIES:
         chan = ch.get_channel(cid) or {}
         pooled = take_pool_image(cid, settings(chan)["min_brightness"], log)
         if pooled is not None:
@@ -405,15 +410,18 @@ def _fix_image(pid: str, chan: dict, issues: list, tried: list, log) -> bool:
     cid = p.get("channel_id", "")
     kinds = {i["kind"] for i in issues}
     changed = False
-    if "text_mismatch" in kinds:      # planned words stand, so the picture changes; otherwise the words do
+    if "text_mismatch" in kinds or any(i.get("words_wrong") for i in issues):
+        # Planned words stand, so the picture changes; otherwise the words do,
+        # also when the picture is being changed for a reason of its own.
         kinds |= {"off_brief"} if (p.get("plan") or {}).get("thumb_text") else {"text"}
     if kinds & {"off_brief", "similar", "too_dark"}:
-        if not _next_image(pid, cid, tried, log):
+        if _next_image(pid, cid, tried, log):
+            p = state.get_project(pid)
+            raw = Path(p["files"]["raw_image"])
+            kinds |= {"rebuild"}
+            changed = True
+        elif "text" not in kinds:
             return False
-        p = state.get_project(pid)
-        raw = Path(p["files"]["raw_image"])
-        kinds |= {"rebuild"}
-        changed = True
     if "edges" in kinds and raw.exists():
         _keep_original(raw)
         if crop_edges(raw):
@@ -427,7 +435,9 @@ def _fix_image(pid: str, chan: dict, issues: list, tried: list, log) -> bool:
         kinds |= {"rebuild"}
         changed = True
     if "text" in kinds:
-        chosen = tt.pick(cid, p["files"]["raw_image"], skip_pid=pid, log=log)
+        tried.append("words:" + (p.get("title") or ""))
+        chosen = tt.pick(cid, p["files"]["raw_image"], skip_pid=pid, log=log,
+                         avoid=[t[6:] for t in tried if t.startswith("words:")])
         state.update_project(pid, title=chosen["text"],
                              thumbnail_config={"text_position": chosen["position"]})
         log(f'MANAGER: changed the thumbnail text to "{chosen["text"]}".')
@@ -444,6 +454,37 @@ def image_gate(pid: str, log=print) -> dict:
     return _gate(pid, chan, "image", log, _image_round)
 
 
+def swap_still_picture(pid: str, log=print) -> dict | None:
+    """This picture's loops were all rejected: put another picture in, forget
+    what was planned for the old one, and check the new one like any other.
+    Returns the image check's verdict, or None when no other picture could be
+    had. The manager being off means nobody asked for pictures to be changed."""
+    p = state.get_project(pid) or {}
+    cid = p.get("channel_id", "")
+    chan = ch.get_channel(cid) or {}
+    if not settings(chan)["enabled"]:
+        return None
+    log("MANAGER: this picture does not animate well, so another one is used.")
+    try:
+        tried = []
+        if not _next_image(pid, cid, tried, log):
+            return None
+        if "generated" in tried:
+            import autopilot
+            state.add_ledger(pid, "images", "4x FLUX Ultra candidates", autopilot.IMAGES_COST)
+        _rebuild_from_raw(pid)
+    except Exception as exc:
+        log(f"MANAGER: could not change the picture: {exc}")
+        return None
+    record = dict((state.get_project(pid) or {}).get("manager") or {})
+    record["image"] = None      # a release given for the old picture does not cover the new one
+    # Cleared by value because update_project merges dicts. loop_motion is kept
+    # by file name, and the new picture has the old one's name.
+    state.update_project(pid, step=2, manager=record, loop_motion={"image": "", "motion": []},
+                         loop_checks={"a": None}, files={"loop_a": None}, loop_picture_rejected=False)
+    return image_gate(pid, log=log)
+
+
 def _image_round(pid, chan, log, tried):
     issues = _measured_image_issues(pid, chan)
     if issues:
@@ -453,11 +494,11 @@ def _image_round(pid, chan, log, tried):
         return [], cost
     if verdict.too_similar_to_recent:
         kind = "similar"
-    elif verdict.matches_brief and verdict.desk_in_foreground and not verdict.text_matches_image:
+    elif verdict.matches_brief and not verdict.text_matches_image:   # a good picture stays; a missing desk is judged again after
         kind = "text_mismatch"
     else:
         kind = "off_brief"
-    return [{"kind": kind, "text": t} for t in (verdict.problems or ["The image does not fit the brief."])], cost
+    return [{"kind": kind, "text": t, "words_wrong": not verdict.text_matches_image} for t in (verdict.problems or ["The image does not fit the brief."])], cost
 
 
 # ---------------------------------------------------------------------------
@@ -522,8 +563,8 @@ def _fix_upload(pid: str, chan: dict, issues: list, tried: list, log) -> bool:
         rest = title[len(old):] if title.lower().startswith(old) else title
         title = f"{rules['lead']} | {rest.lstrip(' |~:-')}"
     better = next((i.get("better_title") for i in issues if i.get("better_title")), None)
-    if better and "retitled" not in tried:
-        tried.append("retitled")
+    if better and sum(t.startswith("retitled:") for t in tried) < RETITLES:
+        tried.append("retitled:" + before.get("title", ""))    # the next look is shown what was turned down
         title = better
         lead = rules["lead"]
         if (lead and rules["pattern"].startswith("{lead}") and " | " in title
@@ -561,7 +602,8 @@ def _upload_round(pid, chan, log, tried):
                                                       f"changes); it would play as a still image."})
         if issues:
             return issues, 0.0
-        verdict, cost = _look_upload(chan, p, frames, log)
+        turned_down = [t.split(":", 1)[1] for t in tried if t.startswith("retitled:")]
+        verdict, cost = _look_upload(chan, dict(p, titles_turned_down=turned_down), frames, log)
     if verdict.ok:
         return [], cost
     kind = "title" if verdict.better_title or verdict.better_description else "review"

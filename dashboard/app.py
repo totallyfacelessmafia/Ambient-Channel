@@ -11,6 +11,9 @@ Then open http://localhost:5000
 import calendar as _calendar
 import json
 import mimetypes
+import re
+import subprocess
+import uuid
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -1210,7 +1213,7 @@ def project_detail(pid):
     if project is None:
         abort(404)
     # The project's own channel library only; a channel-less project has no music.
-    song_total = music_library.count(project.get("channel_id", "") or "")
+    song_total = len(music_library.usable_files(project.get("channel_id", "") or ""))
     tt_candidates = []
     if project.get("step", 0) >= 3 and (project.get("song_config") or {}).get("songs"):
         import tiktok_cuts as tc
@@ -2083,6 +2086,77 @@ def schedule_page():
     )
 
 
+# ── Live stream (operator only: it runs on this computer) ────────────────────
+
+def _live_scenes(cid):
+    """The channel's loops, newest first, with the video each came from."""
+    import tiktok_cuts as tc
+    by_id = {p["id"]: p for p in state.projects_for_channel(cid)}
+    out = []
+    for path in reversed(tc.loop_pool(cid)):
+        p = by_id.get(Path(path).name.split("_")[0]) or {}
+        out.append({"path": path, "file": Path(path).name,
+                    "label": f"{p.get('title') or 'Scene'} · {(p.get('created_at') or '')[:10]}"})
+    return out
+
+
+def _live_view(cid):
+    import live_stream as ls
+    s, w = ls.read_status(cid), ls.read_want(cid)
+    mine = s.get("run_id") == w.get("run_id")
+    active = ls.is_active(cid)
+    stale = active and ls.seconds_since(s.get("updated_at") if mine else w.get("asked_at")) > 90
+    if stale and mine and s.get("state") == "preparing":
+        stale = False                              # sharpening a scene takes a while
+    keep = ("state", "title", "privacy", "viewers", "reconnects", "live_since", "ended_at", "reason",
+            "playing", "last_problem", "last_problem_at", "broadcast_id", "youtube", "average")
+    return {"active": active, "stopping": active and not w.get("run"), "stale": bool(stale),
+            "waiting": active and not mine, "hours": w.get("hours") or 0,
+            "average_7d": ls.average_viewers(cid, 7, w.get("run_id", "")),
+            **({k: s.get(k) for k in keep} if mine else {"state": "waiting" if active else ""})}
+
+
+@app.route("/live")
+@auth.login_required
+def live_page():
+    if not g.is_operator:
+        return redirect(url_for("index"))
+    cid, _ = _require_channel()
+    if not cid:
+        return redirect(url_for("onboarding"))
+    import live_stream as ls
+    import youtube_upload as yu
+    return render_template("live.html", cid=cid, scenes=_live_scenes(cid), view=_live_view(cid),
+                           title=ls.DEFAULT_TITLE, youtube_connected=yu.is_connected(cid),
+                           own=len(ls.song_files(cid, "made_here")), every=len(ls.song_files(cid, "all")))
+
+
+@app.route("/api/live/<cid>/<action>", methods=["GET", "POST"])
+@auth.login_required
+def live_action(cid, action):
+    if not g.is_operator:
+        return jsonify(ok=False, error="Not available"), 403
+    if ch.get_channel(cid) is None:
+        return jsonify(ok=False, error="Channel not found"), 404
+    import live_stream as ls
+    if action == "status":
+        return jsonify(ok=True, **_live_view(cid))
+    if request.method != "POST" or action not in ("start", "stop"):
+        return jsonify(ok=False, error="Unknown action"), 404
+    if action == "stop":
+        return jsonify(ok=ls.request_stop(cid), error="Nothing is running.")
+    scene = next((s for s in _live_scenes(cid) if s["file"] == request.form.get("scene", "")), None)
+    if scene is None:
+        return jsonify(ok=False, error="Choose a scene.")
+    try:
+        ls.request_start(cid, scene["path"], request.form.get("title", ""),
+                         request.form.get("privacy", "private"), float(request.form.get("hours") or 0),
+                         request.form.get("songs", "all"), request.form.get("description", ""))
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc))
+    return jsonify(ok=True)
+
+
 @app.route("/api/channel/<cid>/plan", methods=["POST"])
 @auth.login_required
 def channel_plan(cid):
@@ -2589,7 +2663,99 @@ def list_songs():
     files = sorted(p for p in mdir.glob("*.mp3") if not p.name.startswith("._")) if mdir else []
     kept_out = music_library.blocked(g.get("active_cid", ""))
     return jsonify(total=len(files), files=[f.name for f in files], blocked=kept_out,
-                   usable=len([f for f in files if f.name not in kept_out]))
+                   usable=len(music_library.usable_files(g.get("active_cid", ""))))
+
+
+# ---------------------------------------------------------------------------
+# Songs page: the owner keeps or rejects each new song
+# ---------------------------------------------------------------------------
+
+def _song_review(cid: str) -> dict:
+    import song_check
+    tracks = music_library.load(cid)["tracks"]
+    out = {"ok": True, "ready": [], "held": [], "in_use": [], "out": [], "checking": 0}
+    for p in music_library.track_files(cid):
+        rec = tracks.get(p.name) or {}
+        row = {"name": p.name, "title": p.stem, "note": ""}
+        if rec.get("blocked"):
+            out["out"].append({**row, "note": rec.get("block_reason", "")})
+        elif rec.get("review") == "held":
+            out["held"].append({**row, "note": ". ".join(rec.get("review_note") or [])})
+        elif rec.get("review") == "ready":
+            out["ready"].append(row)
+        elif rec.get("review") == "new" or (not rec and music_library.approval_on(cid)):
+            out["checking"] += 1
+        else:
+            out["in_use"].append(row)
+    if out["checking"] and not song_check.running(cid):
+        song_check.start(cid)
+    return out
+
+
+@app.route("/songs")
+@auth.login_required
+def songs_page():
+    cid, _ = _require_channel()
+    if not cid:
+        return redirect(url_for("onboarding"))
+    return render_template("songs.html", view=_song_review(cid))
+
+
+@app.route("/api/songs/review")
+@auth.login_required
+def songs_review():
+    cid = g.get("active_cid", "")
+    return jsonify(**_song_review(cid)) if cid else (jsonify(ok=False, error="No channel"), 404)
+
+
+@app.route("/api/songs/upload", methods=["POST"])
+@auth.login_required
+def upload_song():
+    """Add one MP3. It waits for the check and for the owner, like any new song."""
+    cid, f = g.get("active_cid", ""), request.files.get("song")
+    if not cid:
+        return jsonify(ok=False, error="No channel"), 404
+    stem = re.sub(r"[^\w \-'().,&]", "", Path((f.filename if f else "") or "").stem).strip(" .")[:80]
+    if not stem or Path(f.filename).suffix.lower() != ".mp3":
+        return jsonify(ok=False, error="Only MP3 files can be added"), 400
+    folder = ch.music_dir(cid)
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f".upload-{uuid.uuid4().hex}.part"      # not an .mp3 until it is known to be audio
+    try:
+        f.save(tmp)
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name",
+                                "-of", "csv=p=0", str(tmp)], capture_output=True, text=True, timeout=30)
+        if "mp3" not in probe.stdout:
+            return jsonify(ok=False, error="This is not a playable MP3"), 400
+        with music_library._lock:
+            path, i = folder / f"{stem}.mp3", 2
+            while path.exists():
+                path, i = folder / f"{stem} {i}.mp3", i + 1
+            os.replace(tmp, path)
+            music_library.add_uploaded(cid, path, triggered_by=session.get("user", ""))
+            if music_library.load(cid)["tracks"][path.name].get("review") is None:
+                music_library.set_fields(cid, path.name, review="new")
+    except (OSError, subprocess.SubprocessError):
+        return jsonify(ok=False, error="The file could not be saved"), 500
+    finally:
+        tmp.unlink(missing_ok=True)
+    return jsonify(ok=True, name=path.name)
+
+
+@app.route("/api/songs/<filename>/<any(keep,reject,restore):what>", methods=["POST"])
+@auth.login_required
+def decide_song(filename, what):
+    cid, mdir = g.get("active_cid", ""), _active_music_dir()
+    path = (mdir / Path(filename).name) if mdir else None
+    if path is None or not path.exists() or path.suffix.lower() != ".mp3":
+        return jsonify(ok=False, error="File not found"), 404
+    if what == "keep":
+        music_library.keep(cid, path.name)
+    elif what == "reject":
+        music_library.block(cid, path.name, "Set aside by you")
+    else:                                   # back in line to be heard, never straight into a video
+        music_library.set_fields(cid, path.name, blocked=False, review="new")
+    return jsonify(ok=True)
 
 
 @app.route("/api/songs/<filename>/block", methods=["POST"])
