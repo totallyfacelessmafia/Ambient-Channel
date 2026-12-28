@@ -1184,10 +1184,16 @@ def check_scheduler() -> bool:
     return alive
 
 
+def _write_channel_feeds() -> None:
+    """The files the owner's CRM reads (channel_feed.py)."""
+    import channel_feed
+    channel_feed.write_all()
+
+
 def _health_loop() -> None:
     while True:
         _write_heartbeat()
-        for fn in (check_disk, check_scheduler):
+        for fn in (check_disk, check_scheduler, _write_channel_feeds):
             try:
                 fn()
             except Exception as exc:
