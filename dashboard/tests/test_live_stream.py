@@ -149,6 +149,7 @@ base = ls._now(); ls._now = lambda: base + timedelta(seconds=clock["t"] - 1000)
 class FakeYT:
     def __init__(self): self.made, self.calls, self.life, self.offline, self.privacy = 0, [], "ready", False, None
     def create(self, title, d, privacy): self.made += 1; self.privacy = privacy; return "B1", "S1"
+    def label_ai(self, vid): self.labelled = vid
     def set_thumbnail(self, *a): raise RuntimeError("no")
     def address(self, sid):
         if self.offline: raise OSError("offline")
@@ -176,6 +177,7 @@ def run(want, script=lambda t: None):
 yt, al, st = run(ls.request_start("c1", str(loop), hours=1), lambda t, y: None)
 check("it goes live when auto-start does not fire, then ends", yt.calls == ["live", "complete"], yt.calls)
 check("a 1-hour run ends after an hour", st["state"] == "ended" and "1-hour" in st["reason"] and 3500 < clock["t"] - 1000 < 3800, st)
+check("the AI label is set on the new stream", getattr(yt, "labelled", "") == "B1")
 check("told once on air and once ended", len(al) == 2 and "on air" in al[0] and "ended" in al[1], al)
 check("viewers are kept for the average", ls.average_viewers("c1") == 4.0 and st["average"] == 4.0)
 check("a finished run does not start again", not ls.is_active("c1"))

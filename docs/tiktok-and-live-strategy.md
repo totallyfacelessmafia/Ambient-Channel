@@ -6,7 +6,7 @@
 > use older songs (swapped 2026-12-26) and wait for the owner to review them.
 
 Written 2026-12-25. The numbers behind it are in [live-and-social-growth.md](live-and-social-growth.md).
-Nothing here is live yet. Going public always waits for the owner's yes.
+The live stream went public on Dec 31, 2026 (see below).
 
 ## The plan in short
 | | YouTube live | TikTok and Shorts |
@@ -47,12 +47,13 @@ The pass marks are our own targets, not industry rules. Most focus streams fail:
   2 minutes down and again when it is back.
 - It plays the approved songs only (136 songs, about 9 hours, all from Dec 2025 to Jan 2026).
 - It uploads about 65 GB a day, close to 2 TB a month. Check the internet plan for a cap.
-- A private 24-hour test started Dec 26 at 12:19 am. Public only after the owner says yes.
+- A private 24-hour test started Dec 26 at 12:19 am. It finished: 23.68 hours sent, 3 reconnects in the first 25 minutes, none after.
 
-### Still to do before going public
-- A "DEEP WORK" thumbnail for this scene.
-- Decide on YouTube's "altered or synthetic content" setting for realistic AI scenes.
-- More songs, to reach 12 hours before anything repeats.
+### Public since Dec 31, 2026
+- Owner said to start it. On air 12:25 am Pacific, Dec 31: https://youtu.be/UpkPNcBpLmE
+- Thumbnail "DEEP WORK" on the same scene, AI content label on, runs until stopped.
+- 131 songs, 8.7 hours before anything repeats. The target is still 12.
+- Judge on January 21: 10 or more people watching on average keeps it.
 
 ### Toward monetization
 A 24/7 stream probably does not count toward YouTube's 4,000 hours, because streams over

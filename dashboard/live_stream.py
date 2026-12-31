@@ -363,6 +363,17 @@ class YouTube:
         yt.liveBroadcasts().bind(id=b["id"], part="id", streamId=s["id"]).execute()
         return b["id"], s["id"]
 
+    def label_ai(self, video_id: str) -> None:
+        """Turn on YouTube's altered or synthetic content label: the scenes are
+        AI made and look real. The rest of the status is sent back unchanged."""
+        yt = self._api()
+        items = yt.videos().list(part="status", id=video_id).execute().get("items") or []
+        if not items:
+            raise LiveError("the stream's video was not found")
+        keep = ("privacyStatus", "embeddable", "license", "publicStatsViewable", "selfDeclaredMadeForKids")
+        st = {k: v for k, v in items[0]["status"].items() if k in keep}
+        yt.videos().update(part="status", body={"id": video_id, "status": dict(st, containsSyntheticMedia=True)}).execute()
+
     def set_thumbnail(self, video_id: str, path: str) -> None:
         from googleapiclient.http import MediaFileUpload
         self._api().thumbnails().set(videoId=video_id, media_body=MediaFileUpload(path)).execute()
@@ -611,6 +622,11 @@ class Run:
             b, s = self._try("Setting up the stream on YouTube", lambda: self.yt.create(
                 self.want["title"], self.want.get("description", ""), self.want["privacy"]), tries=1)
             self.save(broadcast_id=b, stream_id=s)
+            try:
+                self.yt.label_ai(b)
+            except Exception as exc:  # noqa: BLE001
+                log(f"AI label not set: {exc}")
+                self.alert(f"the AI content label could not be set. Turn it on in YouTube Studio. {self.link()}")
             thumb = self.want.get("thumbnail")
             if thumb and Path(thumb).exists():
                 try:
