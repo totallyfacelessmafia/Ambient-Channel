@@ -1,5 +1,10 @@
 """
-live_stream.py: one round-the-clock YouTube live stream of a villa scene.
+live_stream.py: round-the-clock YouTube live streams of a villa scene.
+
+A channel has one main stream, and can have more in named slots ("lounge").
+Each slot is its own service with its own files (live/<channel id>/<slot>/), so
+nothing done to one stream can cut another. Everywhere below, `cid` may be a
+plain channel id (the main stream) or "<channel id>__<slot>".
 
 It runs as its own service (scripts/install_live.sh), not inside the
 dashboard: a dashboard crash or restart must never cut a stream that is on
@@ -49,7 +54,7 @@ DOWN_ALERT_SEC = 120
 CHECK_SEC      = 300          # YouTube checks; three small reads each
 BACKOFF        = (2, 5, 10, 20, 30, 60)
 PRIVACY        = ("private", "unlisted", "public")
-SONG_SETS      = ("made_here", "all")
+SONG_SETS      = ("made_here", "all", "own")   # own: only the files in this slot's music folder
 FINISHED       = ("ended", "failed")
 DEFAULT_TITLE  = "Deep Work Music for Work, Study & Coding | 24/7 Night Villa"
 
@@ -81,10 +86,22 @@ def log(msg: str) -> None:
 # The two files
 # ---------------------------------------------------------------------------
 
+def split_key(key: str) -> tuple:
+    """("ch_1", "lounge") from "ch_1__lounge"; the slot is empty for the main stream."""
+    cid, _, slot = (key or "").partition("__")
+    return cid, slot
+
+
 def folder(cid: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", cid or ""):
         raise ValueError("bad channel id")
-    return LIVE_DIR / cid
+    base, slot = split_key(cid)
+    return LIVE_DIR / base / slot if slot else LIVE_DIR / base
+
+
+def slots(cid: str) -> list:
+    """The extra streams this channel has been given, by name."""
+    return sorted(f.parent.name for f in folder(cid).glob("*/want.json"))
 
 
 def _read(p: Path) -> dict:
@@ -134,6 +151,8 @@ def request_start(cid: str, loop: str, title: str = "", privacy: str = "private"
         raise ValueError("That scene's file is missing.")
     if is_active(cid):
         raise ValueError("A stream is already running. Stop it first.")
+    if split_key(cid)[1] and privacy != "private" and songs != "own":
+        raise ValueError("A second stream needs its own songs before others can see it.")
     if not song_files(cid, songs):
         raise ValueError("There are no songs to play.")
     w = {"run_id": uuid.uuid4().hex[:10], "run": True, "loop": str(loop),
@@ -225,17 +244,23 @@ def stream_file(cid: str, loop: Path) -> Path:
 
 def song_files(cid: str, which: str = "all") -> list:
     """This channel's own songs, minus any set aside in the library. made_here:
-    only those AmbiHub generated. Never another channel's."""
+    only those AmbiHub generated. own: the songs kept for this stream alone, which
+    no other stream plays. Never another channel's."""
     import channels as ch
     import music_library as ml
-    index = _read(Path(ch.music_library_file(cid))).get("tracks") or {}
+    base  = split_key(cid)[0]
+    index = _read(Path(ch.music_library_file(base))).get("tracks") or {}
     rows  = index.items() if isinstance(index, dict) else [(t.get("file"), t) for t in index]
-    base, out = music_folder(cid), []
-    kept_out = {str(n).lower() for n, t in rows if not ml.may_use(t)}
+    out, kept_out = [], {str(n).lower() for n, t in rows if not ml.may_use(t)}
+    if which == "own":
+        return sorted(p for p in music_folder(cid).glob("*.mp3")
+                      if not p.name.startswith("._") and p.name.lower() not in kept_out)
+    # Songs handed to a second stream are not played on this one as well.
+    kept_out |= {p.name.lower() for p in music_folder(base).parent.glob(f"{base}__*/*.mp3")}
     for name, t in rows:
         if not name or str(name).lower() in kept_out or (which == "made_here" and (t or {}).get("source") not in ("stable_audio", "beatoven")):
             continue
-        p = base / Path(str(name)).name
+        p = music_folder(base) / Path(str(name)).name
         if p.exists():
             out.append(p)
     return sorted(out)
@@ -333,7 +358,7 @@ class Radio:
 
 class YouTube:
     def __init__(self, cid: str):
-        self.cid = cid
+        self.cid = split_key(cid)[0]
 
     def _api(self):
         import youtube_upload as yu
@@ -570,7 +595,7 @@ class Run:
                 self.alert_fn(text)
             else:
                 import notifications
-                notifications.send_telegram(f"AmbiHub live: {text}")
+                notifications.send_telegram(f"AmbiHub live{f' ({split_key(self.cid)[1]})' if split_key(self.cid)[1] else ''}: {text}")
         except Exception as exc:  # noqa: BLE001
             log(f"alert not sent: {exc}")
 
@@ -737,18 +762,19 @@ class Run:
                 self.radio.stop = True
 
 
-def serve() -> None:
-    """The service: wait for a request, run it, wait for the next."""
+def serve(slot: str = "") -> None:
+    """The service: wait for a request, run it, wait for the next. One service
+    per slot; the main one never looks inside a slot, and the other way round."""
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: _quit.set())
     try:                                  # keep the Mac awake for as long as this runs
         subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
     except OSError:
         pass
-    log("live service ready")
+    log(f"live service ready{f' ({slot})' if slot else ''}")
     while not _quit.is_set():
-        for f in sorted(LIVE_DIR.glob("*/want.json")):
-            cid = f.parent.name
+        for f in sorted(LIVE_DIR.glob(f"*/{slot}/want.json" if slot else "*/want.json")):
+            cid = f"{f.parent.parent.name}__{slot}" if slot else f.parent.name
             if is_active(cid):
                 log(f"starting run {read_want(cid)['run_id']} for {cid}")
                 try:
@@ -768,4 +794,4 @@ if __name__ == "__main__":
         envload.load_env()
     except Exception as exc:  # noqa: BLE001
         log(f"env not loaded: {exc}")
-    serve()
+    serve(sys.argv[1] if len(sys.argv) > 1 else "")

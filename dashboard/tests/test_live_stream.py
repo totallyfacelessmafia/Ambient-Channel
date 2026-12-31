@@ -55,6 +55,38 @@ check("a second start is refused while one runs", refuses())
 ls.request_stop("c1")
 check("stopped before it began is not active", not ls.is_active("c1"))
 
+# ── a second stream beside the main one ──
+main = ls.request_start("c1", str(loop), privacy="public")
+check("a slot has its own files", ls.folder("c1__lounge") == ls.folder("c1") / "lounge")
+def slot_refuses(**kw):
+    try: ls.request_start("c1__lounge", str(loop), **kw); return False
+    except ValueError: return True
+check("a public second stream may not reuse the main songs", slot_refuses(privacy="public", songs="all"))
+check("nor start with no songs of its own", slot_refuses(privacy="public", songs="own"))
+(tmp / "music" / "c1__lounge").mkdir(parents=True); (tmp / "music" / "c1__lounge" / "l.mp3").write_bytes(b"x")
+check("its songs are its own", [p.name for p in ls.song_files("c1__lounge", "own")] == ["l.mp3"])
+(tmp / "music" / "c1__lounge" / "b.mp3").write_bytes(b"x"); (tmp / "music" / "c1__lounge" / "bad.mp3").write_bytes(b"x")
+check("a song given to the lounge leaves the main stream", [p.name for p in ls.song_files("c1")] == ["a.mp3", "old.mp3"])
+check("a song set aside in the library is not played there either", [p.name for p in ls.song_files("c1__lounge", "own")] == ["b.mp3", "l.mp3"])
+for n in ("b.mp3", "bad.mp3"): (tmp / "music" / "c1__lounge" / n).unlink()
+check("and the main stream never plays them", "l.mp3" not in [p.name for p in ls.song_files("c1")])
+ls.request_start("c1__lounge", str(loop), privacy="public", songs="own")
+check("both can be active", ls.is_active("c1") and ls.is_active("c1__lounge") and ls.slots("c1") == ["lounge"])
+ls.request_stop("c1__lounge")
+check("stopping one leaves the other", ls.read_want("c1") == main and ls.is_active("c1") and not ls.is_active("c1__lounge"))
+check("both use the channel's own YouTube sign-in", ls.YouTube("c1__lounge").cid == "c1")
+picked = []
+class OneRun:
+    def __init__(self, cid, want): picked.append(cid)
+    def go(self): ls._quit.set()
+real_run, ls.Run = ls.Run, OneRun
+real_popen0 = subprocess.Popen; subprocess.Popen = lambda *a, **k: None
+ls._quit.clear(); ls.serve()
+ls.request_stop("c1"); ls.request_start("c1__lounge", str(loop), privacy="public", songs="own")
+ls._quit.clear(); ls.serve("lounge")
+subprocess.Popen = real_popen0; ls.Run = real_run; ls._quit.clear(); ls.request_stop("c1__lounge")
+check("each service only runs its own stream", picked == ["c1", "c1__lounge"], picked)
+
 # ── shuffle and mix ──
 songs = [Path(f"s{i}.mp3") for i in range(30)]
 def tone(song):

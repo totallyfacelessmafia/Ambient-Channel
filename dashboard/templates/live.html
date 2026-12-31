@@ -18,6 +18,15 @@
   </div>
   <div class="sched-hint" id="lv-detail"></div>
 
+  {% for o in others %}
+  <div class="sched-status glass" data-other="{{ o.key }}" style="margin-top:14px">
+    <div class="sched-summary" role="status"><strong>{{ o.name|capitalize }}</strong>: <span data-state></span></div>
+    <a data-link class="hidden" target="_blank" rel="noopener">Open on YouTube</a>
+    <button type="button" class="btn btn-ghost hidden" data-stop>Stop {{ o.name }} stream</button>
+  </div>
+  <div class="sched-hint" data-detail="{{ o.key }}"></div>
+  {% endfor %}
+
   <section class="glass sched-card" id="lv-form" style="margin-top:14px">
     <h2>Start a stream</h2>
     <div class="sched-field">
@@ -66,13 +75,12 @@
   function when(iso) { return new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); }
   var NAMES = { waiting: 'Waiting for the live service', starting: 'Starting', preparing: 'Preparing the scene',
                 connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting', ended: 'Last stream ended', failed: 'Last stream failed' };
-  function draw(v) {
+  function words(v) {
     var onAir = v.state === 'live' && v.live_since, s = NAMES[v.state] || 'Not streaming';
     if (v.state === 'live' && !v.live_since) s = 'Connecting';
     if (onAir) s = 'Live (' + v.privacy + ') · ' + (v.viewers || 0) + ' watching';
     if (v.stopping) s = 'Stopping';
     if (v.stale) s = 'The live service is not responding';
-    $('lv-state').textContent = s;
     var d = [];
     if (v.active && v.live_since) d.push('On air since ' + when(v.live_since));
     if (v.active && v.hours) d.push(v.hours + '-hour run');
@@ -82,7 +90,12 @@
     if (v.average_7d != null) d.push('Average ' + v.average_7d + ' watching');
     if (!v.active && v.reason) d.push(v.reason);
     if (v.active && v.state === 'reconnecting' && v.last_problem) d.push(v.last_problem);
-    $('lv-detail').textContent = d.join(' · ');
+    return [s, d.join(' · ')];
+  }
+  function draw(v) {
+    var w = words(v);
+    $('lv-state').textContent = w[0];
+    $('lv-detail').textContent = w[1];
     $('lv-stop').classList.toggle('hidden', !v.active || v.stopping);
     $('lv-form').classList.toggle('hidden', v.active);
     $('lv-link').classList.toggle('hidden', !v.broadcast_id);
@@ -107,6 +120,24 @@
   };
   if ($('lv-scene').value) preview();
   draw(view); setInterval(refresh, 10000);
+
+  var others = {{ others|tojson }};
+  others.forEach(function (o) {
+    var box = document.querySelector('[data-other="' + o.key + '"]'), stop = box.querySelector('[data-stop]'), link = box.querySelector('[data-link]');
+    function show(v) {
+      var w = words(v);
+      box.querySelector('[data-state]').textContent = w[0];
+      document.querySelector('[data-detail="' + o.key + '"]').textContent = w[1];
+      stop.classList.toggle('hidden', !v.active || v.stopping);
+      link.classList.toggle('hidden', !v.broadcast_id);
+      if (v.broadcast_id) link.href = 'https://studio.youtube.com/video/' + v.broadcast_id + '/livestreaming';
+    }
+    function look() { return fetch('/api/live/' + o.key + '/status').then(function (r) { return r.json(); }).then(function (v) { if (v.ok) show(v); }).catch(function () {}); }
+    stop.onclick = function () {
+      if (confirm('Stop the ' + o.name + ' stream? A new one starts from zero viewers.')) fetch('/api/live/' + o.key + '/stop', { method: 'POST' }).then(look);
+    };
+    show(o.view); setInterval(look, 10000);
+  });
 })();
 </script>
 {% endblock %}

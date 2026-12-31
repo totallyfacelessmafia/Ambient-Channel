@@ -2166,6 +2166,7 @@ def live_page():
     import live_stream as ls
     import youtube_upload as yu
     return render_template("live.html", cid=cid, scenes=_live_scenes(cid), view=_live_view(cid),
+                           others=[{"key": f"{cid}__{n}", "name": n, "view": _live_view(f"{cid}__{n}")} for n in ls.slots(cid)],
                            title=ls.DEFAULT_TITLE, youtube_connected=yu.is_connected(cid),
                            own=len(ls.song_files(cid, "made_here")), every=len(ls.song_files(cid, "all")))
 
@@ -2175,9 +2176,12 @@ def live_page():
 def live_action(cid, action):
     if not g.is_operator:
         return jsonify(ok=False, error="Not available"), 403
-    if ch.get_channel(cid) is None:
-        return jsonify(ok=False, error="Channel not found"), 404
     import live_stream as ls
+    owner, slot = ls.split_key(cid)
+    if ch.get_channel(owner) is None or (slot and slot not in ls.slots(owner)):
+        return jsonify(ok=False, error="Channel not found"), 404
+    if slot and action == "start":
+        return jsonify(ok=False, error="This stream is not started from here."), 400
     if action == "status":
         return jsonify(ok=True, **_live_view(cid))
     if request.method != "POST" or action not in ("start", "stop"):
